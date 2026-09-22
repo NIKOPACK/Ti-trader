@@ -399,10 +399,8 @@ export class TradingRuntime {
 		// Invalidate first: a failed reset must never authorize plans against a new ledger.
 		new PlanStore(resolve(PAPER_DIR, "..")).markPaperReset(previousEngine.getExecutionScope());
 		await client.resetAccount(targetStartQuote);
-		// The account reset is complete before quota reset. If persistence of the
-		// quota fails, the error remains visible and the old quota conservatively
-		// blocks further counted orders instead of silently granting capacity.
-		risk.reset();
+		// Both ledgers must be durable before atomically resetting quota and old-cycle risk memory.
+		previousEngine.resetPaperRisk(maintenance.id);
 		if (nextConfig) {
 			saveTradingConfig(nextConfig);
 			this.currentConfig = freezeConfig(nextConfig);

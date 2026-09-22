@@ -14,7 +14,12 @@ import {
 	validateAccountRiskStates,
 } from "@nikopack/ti-trading-risk";
 import { boundedLookup } from "./bounded-lookup.ts";
-import { accountRiskKey, type ExecutionScope } from "./execution-journal.ts";
+import {
+	accountRiskKey,
+	assertExecutionAdmission,
+	type ExecutionRiskState,
+	type ExecutionScope,
+} from "./execution-journal.ts";
 import { hasStopComponent, reduceSide } from "./protection.ts";
 import type { AccountSnapshot, ExchangeClient, Order, PlaceOrderInput, Position } from "./types.ts";
 
@@ -144,6 +149,7 @@ export class AccountRiskGuard {
 	private readonly client: ExchangeClient;
 	private readonly scope: ExecutionScope;
 	private readonly now: () => number;
+	private readonly admissionGeneration: number;
 	private mutationReconciliation: Promise<void> | undefined;
 
 	constructor(
@@ -152,12 +158,15 @@ export class AccountRiskGuard {
 		scope: ExecutionScope,
 		limits?: AccountRiskLimits,
 		now = Date.now,
+		admissionGeneration?: number,
 	) {
 		this.store = store;
 		this.client = client;
 		this.scope = scope;
 		this.key = accountRiskKey(scope);
 		this.now = now;
+		const state: ExecutionRiskState = store.load();
+		this.admissionGeneration = admissionGeneration ?? state.executions?.admissionGeneration ?? 0;
 		if (limits) {
 			validateAccountRiskLimits(limits);
 			this.transact((states) => {
@@ -168,7 +177,7 @@ export class AccountRiskGuard {
 					);
 				}
 				states[this.key] ??= { limits: structuredClone(limits), revision: 0, blockedReasons: [] };
-			});
+			}, true);
 		}
 	}
 
@@ -178,9 +187,10 @@ export class AccountRiskGuard {
 		return structuredClone(states?.[this.key]);
 	}
 
-	private transact<T>(operation: (states: Record<string, AccountRiskState>) => T): T {
+	private transact<T>(operation: (states: Record<string, AccountRiskState>) => T, initializing = false): T {
 		if (!this.store.transact) throw new Error("Atomic risk store required");
 		return this.store.transact((state) => {
+			if (!initializing) assertExecutionAdmission(state, this.admissionGeneration);
 			state.accountRisk ??= {};
 			validateAccountRiskStates(state.accountRisk);
 			const result = operation(state.accountRisk);
@@ -198,6 +208,7 @@ export class AccountRiskGuard {
 	}
 
 	async snapshot(): Promise<AccountSnapshot> {
+		assertExecutionAdmission(this.store.load(), this.admissionGeneration);
 		if (!this.client.getAccountSnapshot) {
 			throw new Error(
 				`Account risk facts unavailable on ${this.client.mode}:${this.client.id}: complete equity, external capital flows, margin and order enumeration are required`,

@@ -327,7 +327,8 @@ export const MENU_EN = {
 	paperFee: "Fee rate",
 	paperReset: "Reset paper account",
 	paperResetAction: "reset",
-	paperResetConfirm: "Wipe simulated balances, orders, and history?",
+	paperResetConfirm:
+		"Wipe this Paper account's spot and futures balances, orders and trades, and reset loss baselines/trips? Hard limits, manual pauses and execution audit history remain.",
 	paperResetYes: "Reset account",
 	paperResetNo: "Cancel",
 	paperResetOnly: "Reset is only available in paper mode",
@@ -473,7 +474,7 @@ export const MENU_EN = {
 	paperInvalidStart: "Invalid start balance: {value}",
 	paperResetOnlyHint: "Paper reset is only available in paper mode (see /mode)",
 	paperResetWipe:
-		"All simulated balances, open orders and trade history will be wiped. New starting balance: {amount} {quote}.",
+		"This Paper account's spot and futures balances, orders and trades will be wiped. Loss baselines and loss trips will reset; hard limits, manual pauses and execution audit history remain. New starting balance: {amount} {quote}.",
 	paperUnchanged: "Paper account unchanged",
 	paperResetDone: "Paper account reset. Balance: {amount} {quote}.",
 	paperResetNotify: "Paper account reset to {amount} {quote}",
@@ -965,7 +966,8 @@ export const MENU_ZH: { [K in MenuKey]: string } = {
 	paperFee: "手续费率",
 	paperReset: "重置模拟账户",
 	paperResetAction: "重置",
-	paperResetConfirm: "清空模拟余额、委托和成交记录？",
+	paperResetConfirm:
+		"清空该模拟账户的现货及合约余额、委托和成交记录，并重建损益基线、清除亏损熔断？硬限额、人工暂停和执行审计记录保留。",
 	paperResetYes: "重置账户",
 	paperResetNo: "取消",
 	paperResetOnly: "仅模拟盘可重置账户",
@@ -1107,7 +1109,8 @@ export const MENU_ZH: { [K in MenuKey]: string } = {
 	paperUsage: "用法：/paper [reset [startQuote]]",
 	paperInvalidStart: "起始资金无效：{value}",
 	paperResetOnlyHint: "仅模拟盘可重置账户（见 /mode）",
-	paperResetWipe: "将清空模拟余额、未成交委托和成交记录。新的起始资金：{amount} {quote}。",
+	paperResetWipe:
+		"将清空该模拟账户的现货及合约余额、委托和成交记录，并重建损益基线、清除亏损熔断；硬限额、人工暂停和执行审计记录保留。新的起始资金：{amount} {quote}。",
 	paperUnchanged: "模拟账户未改变",
 	paperResetDone: "模拟账户已重置。余额：{amount} {quote}。",
 	paperResetNotify: "模拟账户已重置为 {amount} {quote}",

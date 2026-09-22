@@ -4,6 +4,10 @@ All notable changes to `@nikopack/ti-trading-engine` are documented in this file
 
 ## [Unreleased]
 
+### Fixed
+
+- Explicit Paper-reset maintenance atomically resets quota and old-cycle risk memory across the same account's spot/futures/both scopes, preserving hard limits and unrelated accounts. Pending account mutations block maintenance, and admission generations prevent stale risk observations from overwriting the new cycle.
+
 ## [0.4.1] - 2026-09-21
 
 ### Added

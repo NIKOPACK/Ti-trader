@@ -164,6 +164,14 @@ export interface ExecutionMaintenance {
 export interface ExecutionRiskState extends TradingRiskState {
 	executions?: ExecutionJournalState;
 }
+
+export function assertExecutionAdmission(state: ExecutionRiskState, generation: number): void {
+	if (state.executions?.maintenance)
+		throw new Error("Account maintenance blocks all submissions and risk observations; inspect /recovery");
+	if ((state.executions?.admissionGeneration ?? 0) !== generation)
+		throw new Error("Trading admission generation changed; reinitialize this runtime");
+}
+
 /** Durable callers capture admissionGeneration before loading configuration or constructing the client. */
 export type ExecutionJournalOptions = {
 	accountId: string;
@@ -660,16 +668,10 @@ export class ExecutionJournal {
 			stale: currentGeneration !== this.admissionGeneration,
 		};
 	}
-	private assertAdmission(state: ExecutionRiskState): void {
-		if (state.executions?.maintenance)
-			throw new Error("Account maintenance blocks all submissions; inspect /recovery");
-		if ((state.executions?.admissionGeneration ?? 0) !== this.admissionGeneration)
-			throw new Error("Trading admission generation changed; reinitialize this runtime");
-	}
 	beginMaintenance(action: ExecutionMaintenance["action"]): ExecutionMaintenance {
 		const maintenance = this.transact((state) => {
 			if (state.executions?.maintenance) throw new Error("Account maintenance is already active; inspect /recovery");
-			this.assertAdmission(state);
+			assertExecutionAdmission(state, this.admissionGeneration);
 			const nextGeneration = this.admissionGeneration + 1;
 			if (!Number.isSafeInteger(nextGeneration)) throw new Error("Trading admission generation exhausted");
 			if (
@@ -679,6 +681,8 @@ export class ExecutionJournal {
 				)
 			)
 				throw new Error("Cannot start account maintenance with unresolved executions or risk reservations");
+			if (Object.values(state.accountRisk ?? {}).some((account) => account.mutation))
+				throw new Error("Cannot start account maintenance with unresolved account mutations");
 			const maintenance: ExecutionMaintenance = {
 				id: randomUUID(),
 				scope: structuredClone(this.scope),
@@ -693,6 +697,36 @@ export class ExecutionJournal {
 		});
 		this.ownedMaintenance.add(maintenance.id);
 		return maintenance;
+	}
+	/** Call only after both Paper ledgers have been durably reset by this maintenance owner. */
+	resetPaperRisk(id: string): void {
+		if (this.scope.mode !== "paper") throw new Error("Paper risk reset requires paper mode");
+		if (!this.ownedMaintenance.has(id)) throw new Error("Only the maintenance owner can reset Paper risk");
+		this.transact((state, risk) => {
+			const maintenance = state.executions?.maintenance;
+			if (
+				maintenance?.id !== id ||
+				maintenance.action !== "paper-reset" ||
+				(state.executions?.admissionGeneration ?? 0) !== this.admissionGeneration
+			)
+				throw new Error("Paper reset maintenance changed");
+			if (Object.values(state.accountRisk ?? {}).some((account) => account.mutation))
+				throw new Error("Cannot reset Paper risk with unresolved account mutations");
+			risk.reset();
+			for (const marketType of ["spot", "usdm-futures", "both"] as const) {
+				const account = state.accountRisk?.[accountRiskKey({ ...this.scope, marketType })];
+				if (!account) continue;
+				delete account.memory;
+				account.blockedReasons = [];
+				account.revision++;
+			}
+			appendTradingAuditEvent(state, {
+				kind: "risk-reset",
+				mode: "paper",
+				action: "paper-account-risk-reset",
+				executionId: id,
+			});
+		});
 	}
 	/** Only the original owner may cancel a read-only inspection; no account/config mutation may have started. */
 	cancelMaintenance(id: string): void {
@@ -757,7 +791,7 @@ export class ExecutionJournal {
 		} = {},
 	): ExecutionRecord {
 		return this.transact((state, risk) => {
-			this.assertAdmission(state);
+			assertExecutionAdmission(state, this.admissionGeneration);
 			const journal = state.executions ?? { version: 1, records: [], admissionGeneration: this.admissionGeneration };
 			if (options.reference !== undefined && (!referenceValid(options.reference) || !identifier(options.intentId)))
 				throw new Error("Referenced execution requires a valid reference and stable intent ID");
@@ -920,7 +954,7 @@ export class ExecutionJournal {
 	}
 	begin(id: string, riskRevision?: number): ExecutionRecord {
 		return this.transact((state, risk) => {
-			this.assertAdmission(state);
+			assertExecutionAdmission(state, this.admissionGeneration);
 			const entry = this.find(state, id);
 			if (entry.status !== "prepared") throw new ExecutionRecoveryError(id, "stale preparation");
 			if ((entry.admissionGeneration ?? 0) !== this.admissionGeneration)

@@ -4,6 +4,10 @@ All notable changes to `ti-trader` are documented in this file.
 
 ## [Unreleased]
 
+### Fixed
+
+- Confirmed Paper reset migrates account-risk memory only after both ledgers are durable, avoiding an old-epoch risk block after reset. Reset confirmation explains the loss-baseline/trip reset; hard limits, autonomous controls and historical executions remain unchanged.
+
 ## [0.4.1] - 2026-09-21
 
 ### Changed

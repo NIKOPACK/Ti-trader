@@ -223,8 +223,13 @@ export class TradingEngine {
 				this.clock,
 				execution.admissionGeneration,
 			);
-			this.accountRisk = new AccountRiskGuard(stateStore, exchange, this.journal.scope, config.risk.account, () =>
-				this.clock.now().getTime(),
+			this.accountRisk = new AccountRiskGuard(
+				stateStore,
+				exchange,
+				this.journal.scope,
+				config.risk.account,
+				() => this.clock.now().getTime(),
+				this.journal.getAdmissionStatus().generation,
 			);
 		}
 	}
@@ -311,6 +316,9 @@ export class TradingEngine {
 	}
 	beginMaintenance(action: ExecutionMaintenance["action"]) {
 		return this.executionJournal().beginMaintenance(action);
+	}
+	resetPaperRisk(maintenanceId: string): void {
+		this.executionJournal().resetPaperRisk(maintenanceId);
 	}
 	completeMaintenance(id: string, evidenceReference?: string): void {
 		this.executionJournal().completeMaintenance(id, evidenceReference);
