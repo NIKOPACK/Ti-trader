@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import type { AccountSnapshot, RiskSupervisionReport } from "@nikopack/ti-trading-engine";
+import { AccountMaintenanceError, type AccountSnapshot, type RiskSupervisionReport } from "@nikopack/ti-trading-engine";
 import type { FactValue } from "@nikopack/ti-triggers";
 import { failureCode } from "../failure-code.ts";
 import { ensureMonitoringScope, findMonitoringScope } from "../monitoring-state.ts";
@@ -109,7 +109,15 @@ export class AutonomousRuntime {
 					state.recordFailure("wake-observation", failureCode(error));
 				}
 			} catch (error) {
-				this.deps.block(`risk-supervision-${failureCode(error)}`);
+				try {
+					if (error instanceof AccountMaintenanceError) throw error;
+					this.deps.block(`risk-supervision-${failureCode(error)}`);
+				} catch (blockError) {
+					if (!(blockError instanceof AccountMaintenanceError)) throw blockError;
+					state.recordFailure("risk-supervision", "account-maintenance");
+					this.nextPollAt = this.now() + config.pollIntervalMs;
+					return;
+				}
 				state.recordFailure("risk-supervision", failureCode(error));
 				this.pollFailures++;
 				this.nextPollAt =

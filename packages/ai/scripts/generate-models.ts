@@ -1,5 +1,7 @@
 #!/usr/bin/env node
 
+import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "fs";
 import { dirname, join, resolve } from "path";
 import { fileURLToPath } from "url";
@@ -29,6 +31,7 @@ import {
 	type ModelDataStructure,
 	MODEL_DATA_MANIFEST_FILE,
 	readModelDataProviderIds,
+	readModelDataStructure,
 	validateGeneratedModelData,
 	validateModelDataDirectory,
 } from "./model-data.ts";
@@ -38,12 +41,14 @@ const __dirname = dirname(__filename);
 const packageRoot = join(__dirname, "..");
 
 function readGeneratorOptions(args: string[]): {
+	snapshot: boolean;
 	strict: boolean;
 	dataOnly: boolean;
 	jsonOnly: boolean;
 	jsonOutputDir: string | undefined;
 	pretty: boolean;
 } {
+	let snapshot = false;
 	let strict = false;
 	let dataOnly = false;
 	let jsonOnly = false;
@@ -52,6 +57,10 @@ function readGeneratorOptions(args: string[]): {
 
 	for (let index = 0; index < args.length; index++) {
 		const arg = args[index];
+		if (arg === "--snapshot") {
+			snapshot = true;
+			continue;
+		}
 		if (arg === "--strict") {
 			strict = true;
 			continue;
@@ -79,10 +88,16 @@ function readGeneratorOptions(args: string[]): {
 
 	if (jsonOnly && !jsonOutputDir) throw new Error("--json-only requires --json-output");
 	if (dataOnly && (jsonOnly || jsonOutputDir)) throw new Error("--data-only cannot be combined with JSON catalog output");
-	return { strict, dataOnly, jsonOnly, jsonOutputDir, pretty };
+	if (snapshot && args.length !== 1) throw new Error("--snapshot must be used on its own");
+	return { snapshot, strict, dataOnly, jsonOnly, jsonOutputDir, pretty };
 }
 
 const generatorOptions = readGeneratorOptions(process.argv.slice(2));
+// Start CI from the published catalog for this source version.
+const MODEL_DATA_SNAPSHOT_URL = "https://registry.npmjs.org/@earendil-works/pi-ai/-/pi-ai-0.84.3.tgz";
+const MODEL_DATA_SNAPSHOT_SHA512 =
+	"M0YUV8vNO3y2WwWSyY8ijKJV5W4gkSUixuvk+Z00ZBjsyMfsdXfITsHEwP1UIf09YRWXT6oGn0GlCamt+P32XQ==";
+const GLM_53_REFERENCE_COST = { input: 1.4, output: 4.4, cacheRead: 0.26, cacheWrite: 0 } satisfies ModelCost;
 
 interface ModelsDevModel {
 	id: string;
@@ -421,6 +436,53 @@ const OPENAI_GPT_56_STANDARD_COSTS: Record<string, ModelCost> = {
 	"gpt-5.6-terra": { input: 2, output: 12, cacheRead: 0.2, cacheWrite: 2.5 },
 	"gpt-6-astra": { input: 2, output: 12, cacheRead: 0.2, cacheWrite: 2.5 },
 };
+
+const OPENAI_ASTRA_MODEL: Model<"openai-responses"> = {
+	id: "gpt-6-astra",
+	name: "GPT-6 Astra",
+	api: "openai-responses",
+	baseUrl: "https://api.openai.com/v1",
+	provider: "openai",
+	reasoning: true,
+	input: ["text", "image"],
+	cost: withOpenAiLongContextPricing(OPENAI_GPT_56_STANDARD_COSTS["gpt-6-astra"]),
+	contextWindow: 1000000,
+	maxTokens: 128000,
+};
+
+const CODEX_BASE_URL = "https://chatgpt.com/backend-api";
+const CODEX_ASTRA_MODEL: Model<"openai-codex-responses"> = {
+	...OPENAI_ASTRA_MODEL,
+	api: "openai-codex-responses",
+	provider: "openai-codex",
+	baseUrl: CODEX_BASE_URL,
+};
+
+// Azure Foundry deploys these with larger context windows than OpenAI's own short-tier defaults.
+// See models-sold-directly-by-azure docs.
+const AZURE_CONTEXT_WINDOW_OVERRIDES: Record<string, number> = {
+	"gpt-5.4": 1050000,
+	"gpt-5.5": 1050000,
+	"gpt-5.6-luna": 1050000,
+	"gpt-5.6-sol": 1050000,
+	"gpt-5.6-terra": 1050000,
+};
+
+function toAzureOpenAiModel(model: Model<"openai-responses">): Model<"azure-openai-responses"> {
+	return {
+		...model,
+		api: "azure-openai-responses",
+		provider: "azure-openai-responses",
+		baseUrl: "",
+		cost: {
+			input: model.cost.input,
+			output: model.cost.output,
+			cacheRead: model.cost.cacheRead,
+			cacheWrite: model.cost.cacheWrite,
+		},
+		contextWindow: AZURE_CONTEXT_WINDOW_OVERRIDES[model.id] ?? model.contextWindow,
+	};
+}
 
 const OPENAI_RESPONSES_NONE_REASONING_MODELS = new Set([
 	"gpt-5.1",
@@ -1225,6 +1287,12 @@ function processZaiModels(data: ModelsDevCatalog): Model<Api>[] {
 			}
 			const supportsReasoningEffort = thinkingLevelMap !== undefined;
 			const referenceCost = data.zai?.models[modelId]?.cost ?? m.cost;
+			const cost = {
+				input: referenceCost?.input || 0,
+				output: referenceCost?.output || 0,
+				cacheRead: referenceCost?.cache_read || 0,
+				cacheWrite: referenceCost?.cache_write || 0,
+			};
 
 			models.push({
 				id: modelId,
@@ -1235,12 +1303,7 @@ function processZaiModels(data: ModelsDevCatalog): Model<Api>[] {
 				reasoning: m.reasoning === true,
 				...(thinkingLevelMap ? { thinkingLevelMap } : {}),
 				input: supportsImage ? ["text", "image"] : ["text"],
-				cost: {
-					input: referenceCost?.input || 0,
-					output: referenceCost?.output || 0,
-					cacheRead: referenceCost?.cache_read || 0,
-					cacheWrite: referenceCost?.cache_write || 0,
-				},
+				cost: modelId === "glm-5.3" && cost.input === 0 && cost.output === 0 ? GLM_53_REFERENCE_COST : cost,
 				compat: {
 					supportsDeveloperRole: false,
 					thinkingFormat: "zai",
@@ -2524,18 +2587,7 @@ async function generateModels() {
 			contextWindow: OPENAI_LONG_CONTEXT_INPUT_THRESHOLD,
 			maxTokens: 128000,
 		},
-		{
-			id: "gpt-6-astra",
-			name: "GPT-6 Astra",
-			api: "openai-responses",
-			baseUrl: "https://api.openai.com/v1",
-			provider: "openai",
-			reasoning: true,
-			input: ["text", "image"],
-			cost: withOpenAiLongContextPricing(OPENAI_GPT_56_STANDARD_COSTS["gpt-6-astra"]),
-			contextWindow: 1000000,
-			maxTokens: 128000,
-		},
+		{ ...OPENAI_ASTRA_MODEL },
 		{
 			id: "gpt-5-chat-latest",
 			name: "GPT-5 Chat Latest",
@@ -2706,7 +2758,6 @@ async function generateModels() {
 	// OpenAI Codex (ChatGPT OAuth) models
 	// NOTE: These are not fetched from models.dev; we keep a small, explicit list to avoid aliases.
 	// Older model limits are based on observed server behavior; GPT-5.6 follows Codex's 272k catalog limit (formerly 372k).
-	const CODEX_BASE_URL = "https://chatgpt.com/backend-api";
 	const CODEX_CONTEXT = 272000;
 	const CODEX_GPT_56_CONTEXT = 272000;
 	const CODEX_SPARK_CONTEXT = 128000;
@@ -2796,18 +2847,7 @@ async function generateModels() {
 			contextWindow: CODEX_GPT_56_CONTEXT,
 			maxTokens: CODEX_MAX_TOKENS,
 		},
-		{
-			id: "gpt-6-astra",
-			name: "GPT-6 Astra",
-			api: "openai-codex-responses",
-			provider: "openai-codex",
-			baseUrl: CODEX_BASE_URL,
-			reasoning: true,
-			input: ["text", "image"],
-			cost: withOpenAiLongContextPricing(OPENAI_GPT_56_STANDARD_COSTS["gpt-6-astra"]),
-			contextWindow: 1000000,
-			maxTokens: CODEX_MAX_TOKENS,
-		},
+		{ ...CODEX_ASTRA_MODEL },
 	];
 	allModels.push(...codexModels);
 
@@ -2881,42 +2921,12 @@ async function generateModels() {
 		});
 	}
 
-	// Azure Foundry deploys these with larger context windows than OpenAI's own short-tier defaults.
-	// See models-sold-directly-by-azure docs.
-	const AZURE_CONTEXT_WINDOW_OVERRIDES: Record<string, number> = {
-		"gpt-5.4": 1050000,
-		"gpt-5.5": 1050000,
-		"gpt-5.6-luna": 1050000,
-		"gpt-5.6-sol": 1050000,
-		"gpt-5.6-terra": 1050000,
-	};
-	const azureOpenAiModels: Model<Api>[] = allModels
+	const azureOpenAiModels = allModels
 		.filter((model) => model.provider === "openai" && model.api === "openai-responses")
-		.map((model) => ({
-			...model,
-			api: "azure-openai-responses",
-			provider: "azure-openai-responses",
-			baseUrl: "",
-			cost: {
-				input: model.cost.input,
-				output: model.cost.output,
-				cacheRead: model.cost.cacheRead,
-				cacheWrite: model.cost.cacheWrite,
-			},
-			contextWindow: AZURE_CONTEXT_WINDOW_OVERRIDES[model.id] ?? model.contextWindow,
-		}));
+		.map(toAzureOpenAiModel);
 	allModels.push(...azureOpenAiModels);
 
-	for (const model of allModels) {
-		applyOpenAICompletionsCompatMetadata(model);
-		applyAnthropicMessagesCompatMetadata(model);
-		applyModelsDevReasoningOptionMetadata(model);
-		applyThinkingLevelMetadata(model);
-		applyStrictToolCompatMetadata(model);
-		applyOpenAIGrammarToolCompatMetadata(model);
-		applyOpenAIToolSearchMetadata(model);
-		applyOpenAIExplicitPromptCacheMetadata(model);
-	}
+	for (const model of allModels) applyModelMetadata(model);
 	applyAnthropicAllowedFallbackModelMetadata(allModels.filter(isAnthropicFallbackMetadataModel));
 
 	// Group by provider and deduplicate by model ID
@@ -3099,8 +3109,85 @@ async function generateModels() {
 	}
 }
 
-// Run the generator
-generateModels().catch((error) => {
+function applyModelMetadata(model: Model<Api>): void {
+	applyOpenAICompletionsCompatMetadata(model);
+	applyAnthropicMessagesCompatMetadata(model);
+	applyModelsDevReasoningOptionMetadata(model);
+	applyThinkingLevelMetadata(model);
+	applyStrictToolCompatMetadata(model);
+	applyOpenAIGrammarToolCompatMetadata(model);
+	applyOpenAIToolSearchMetadata(model);
+	applyOpenAIExplicitPromptCacheMetadata(model);
+}
+
+async function hydrateSnapshot(): Promise<void> {
+	const response = await fetch(MODEL_DATA_SNAPSHOT_URL, { signal: AbortSignal.timeout(30000) });
+	if (!response.ok) throw new Error(`Model data snapshot request failed: ${response.status}`);
+	const archive = Buffer.from(await response.arrayBuffer());
+	if (createHash("sha512").update(archive).digest("base64") !== MODEL_DATA_SNAPSHOT_SHA512) {
+		throw new Error("Model data snapshot SHA-512 mismatch");
+	}
+
+	const providersDir = join(packageRoot, "src", "providers");
+	const dataDir = join(providersDir, "data");
+	const stagingRoot = mkdtempSync(join(providersDir, ".model-generation-"));
+	const stagedDataDir = join(stagingRoot, "data");
+	const previousDataDir = join(stagingRoot, "previous-data");
+	try {
+		execFileSync("tar", ["-xzf", "-", "-C", stagingRoot, "--strip-components=3", "package/dist/providers/data"], {
+			input: archive,
+			timeout: 30000,
+		});
+		const originalStructure = readModelDataStructure(packageRoot, stagedDataDir);
+		validateModelDataDirectory(originalStructure, stagedDataDir);
+		const manifestPath = join(stagedDataDir, MODEL_DATA_MANIFEST_FILE);
+		const { generatedAt } = JSON.parse(readFileSync(manifestPath, "utf8")) as { generatedAt: string };
+
+		// The fork added Astra after this snapshot was published.
+		for (const model of [
+			{ ...OPENAI_ASTRA_MODEL },
+			{ ...CODEX_ASTRA_MODEL },
+			toAzureOpenAiModel(OPENAI_ASTRA_MODEL),
+		]) {
+			applyModelMetadata(model);
+			const path = join(stagedDataDir, `${model.provider}.json`);
+			const groups = JSON.parse(readFileSync(path, "utf8")) as Record<string, Record<string, Model<Api>>>;
+			groups[model.api][model.id] = model;
+			writeFileSync(path, `${JSON.stringify(groups)}\n`);
+		}
+		// The snapshot predates the reference API price for these subscription models.
+		for (const provider of ["zai", "zai-coding-cn"]) {
+			const path = join(stagedDataDir, `${provider}.json`);
+			const groups = JSON.parse(readFileSync(path, "utf8")) as Record<string, Record<string, Model<"openai-completions">>>;
+			groups["openai-completions"]["glm-5.3"].cost = GLM_53_REFERENCE_COST;
+			writeFileSync(path, `${JSON.stringify(groups)}\n`);
+		}
+
+		const structure = readModelDataStructure(packageRoot, stagedDataDir);
+		const contents = Object.fromEntries(
+			Object.keys(structure).map((provider) => {
+				const filename = `${provider}.json`;
+				return [filename, readFileSync(join(stagedDataDir, filename), "utf8")];
+			}),
+		);
+		writeFileSync(manifestPath, `${JSON.stringify(createModelDataManifest(structure, contents, generatedAt))}\n`);
+		validateModelDataDirectory(structure, stagedDataDir);
+
+		const hadPreviousData = existsSync(dataDir);
+		if (hadPreviousData) renameSync(dataDir, previousDataDir);
+		try {
+			renameSync(stagedDataDir, dataDir);
+		} catch (error) {
+			if (hadPreviousData) renameSync(previousDataDir, dataDir);
+			throw error;
+		}
+	} finally {
+		rmSync(stagingRoot, { recursive: true, force: true });
+	}
+	console.log("Hydrated model data from the pi-ai 0.84.3 snapshot");
+}
+
+(generatorOptions.snapshot ? hydrateSnapshot() : generateModels()).catch((error) => {
 	console.error(error);
 	process.exitCode = 1;
 });

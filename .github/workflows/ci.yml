@@ -22,8 +22,8 @@ jobs:
           node-version: ${{ matrix.node-version }}
           cache: npm
       - run: npm ci --ignore-scripts
-      # Model metadata is generated locally and intentionally ignored by git.
-      - run: npm run hydrate:model-data
+      # Use model metadata from the matching release for reproducible checks.
+      - run: npm run hydrate:model-data:snapshot
       # This standalone example has its own dependency manifest.
       - run: npm ci --ignore-scripts
         working-directory: packages/coding-agent/examples/extensions/with-deps
@@ -50,8 +50,8 @@ jobs:
       - run: npm run check
       - name: Run isolated trading readiness gates
         run: node scripts/trading-readiness.mjs --report "$RUNNER_TEMP/ti-offline-readiness.json"
-      - name: Test market-chart extension
-        run: node node_modules/vitest/dist/cli.js --run extensions/market-chart --config extensions/market-chart/vitest.config.ts
+      - name: Test market-lab extension
+        run: node node_modules/vitest/dist/cli.js --run extensions/market-lab --config extensions/market-lab/vitest.config.ts
       - name: Install native search tools for coding-agent tests
         run: |
           sudo apt-get update

@@ -165,9 +165,15 @@ export interface ExecutionRiskState extends TradingRiskState {
 	executions?: ExecutionJournalState;
 }
 
+export class AccountMaintenanceError extends Error {
+	constructor() {
+		super("Account maintenance blocks all submissions and risk observations; inspect /recovery");
+		this.name = "AccountMaintenanceError";
+	}
+}
+
 export function assertExecutionAdmission(state: ExecutionRiskState, generation: number): void {
-	if (state.executions?.maintenance)
-		throw new Error("Account maintenance blocks all submissions and risk observations; inspect /recovery");
+	if (state.executions?.maintenance) throw new AccountMaintenanceError();
 	if ((state.executions?.admissionGeneration ?? 0) !== generation)
 		throw new Error("Trading admission generation changed; reinitialize this runtime");
 }
@@ -668,6 +674,11 @@ export class ExecutionJournal {
 			stale: currentGeneration !== this.admissionGeneration,
 		};
 	}
+	private paperAccountRiskStates(state: ExecutionRiskState) {
+		return (["spot", "usdm-futures", "both"] as const)
+			.map((marketType) => state.accountRisk?.[accountRiskKey({ ...this.scope, marketType })])
+			.filter((account) => account !== undefined);
+	}
 	beginMaintenance(action: ExecutionMaintenance["action"]): ExecutionMaintenance {
 		const maintenance = this.transact((state) => {
 			if (state.executions?.maintenance) throw new Error("Account maintenance is already active; inspect /recovery");
@@ -681,7 +692,11 @@ export class ExecutionJournal {
 				)
 			)
 				throw new Error("Cannot start account maintenance with unresolved executions or risk reservations");
-			if (Object.values(state.accountRisk ?? {}).some((account) => account.mutation))
+			const accounts =
+				action === "paper-reset"
+					? this.paperAccountRiskStates(state)
+					: [state.accountRisk?.[accountRiskKey(this.scope)]];
+			if (accounts.some((account) => account?.mutation))
 				throw new Error("Cannot start account maintenance with unresolved account mutations");
 			const maintenance: ExecutionMaintenance = {
 				id: randomUUID(),
@@ -710,12 +725,11 @@ export class ExecutionJournal {
 				(state.executions?.admissionGeneration ?? 0) !== this.admissionGeneration
 			)
 				throw new Error("Paper reset maintenance changed");
-			if (Object.values(state.accountRisk ?? {}).some((account) => account.mutation))
+			const accounts = this.paperAccountRiskStates(state);
+			if (accounts.some((account) => account.mutation))
 				throw new Error("Cannot reset Paper risk with unresolved account mutations");
 			risk.reset();
-			for (const marketType of ["spot", "usdm-futures", "both"] as const) {
-				const account = state.accountRisk?.[accountRiskKey({ ...this.scope, marketType })];
-				if (!account) continue;
+			for (const account of accounts) {
 				delete account.memory;
 				account.blockedReasons = [];
 				account.revision++;

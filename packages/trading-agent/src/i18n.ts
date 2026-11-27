@@ -461,6 +461,9 @@ export const MENU_EN = {
 	recoveryMaintenanceReleased: "Maintenance fence released",
 	recoveryRunReport:
 		"Examined {examined}; reconciled {reconciled}; unresolved {unresolved}. No orders were resubmitted.",
+	recoveryAccountPending: "Account mutation {id} is still unresolved.",
+	recoveryAccountReconciled: "Account mutation {id} reconciled.",
+	recoveryAccountFailed: "Account mutation {id} could not be reconciled ({reason}).",
 	recoveryResolveUsage:
 		"Usage: /recovery resolve <id> commit|release <notional> <evidence-reference>. Evidence must be a non-secret reference, not raw exchange data.",
 	recoveryResolveNeedsUi: "Manual execution resolution requires interactive human confirmation",
@@ -1097,6 +1100,9 @@ export const MENU_ZH: { [K in MenuKey]: string } = {
 		"{id}：{action}。请确认其他写入进程已停止，并且账户、配置和风险状态已独立核验一致。这不会重跑或完成重置。证据={evidence}",
 	recoveryMaintenanceReleased: "维护围栏已解除",
 	recoveryRunReport: "已检查 {examined}；已对账 {reconciled}；未决 {unresolved}。没有重发任何订单。",
+	recoveryAccountPending: "账户变更 {id} 仍未对账。",
+	recoveryAccountReconciled: "账户变更 {id} 已对账。",
+	recoveryAccountFailed: "账户变更 {id} 对账失败（{reason}）。",
 	recoveryResolveUsage:
 		"用法：/recovery resolve <id> commit|release <notional> <evidence-reference>。证据必须是非密钥引用，不能是原始交易所数据。",
 	recoveryResolveNeedsUi: "手动执行对账必须交互确认",

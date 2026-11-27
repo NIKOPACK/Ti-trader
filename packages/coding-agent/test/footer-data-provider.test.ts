@@ -1,3 +1,5 @@
+import { EventEmitter } from "node:events";
+import type { WatchListener } from "node:fs";
 import { execFile, spawnSync } from "child_process";
 import { existsSync, type FSWatcher, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
@@ -5,6 +7,24 @@ import { join } from "path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 let resolvedBranch = "main";
+const watchers = new Map<string, EventEmitter>();
+
+vi.mock("node:fs", async (importOriginal) => {
+	const fs = await importOriginal<Record<string, unknown>>();
+	return {
+		...fs,
+		watch: vi.fn((path: string, listener: WatchListener<string>) => {
+			const watcher = Object.assign(new EventEmitter(), {
+				close: () => {
+					watchers.delete(path);
+				},
+			});
+			watcher.on("change", listener);
+			watchers.set(path, watcher);
+			return watcher;
+		}),
+	};
+});
 
 vi.mock("child_process", () => ({
 	execFile: vi.fn(
@@ -75,6 +95,12 @@ function createReftableWorktree(tempDir: string): WorktreeFixture {
 	writeFileSync(join(reftableDir, "tables.list"), "0\n");
 
 	return { worktreeDir, reftableDir };
+}
+
+function emitReftableChange(reftableDir: string): void {
+	const watcher = watchers.get(reftableDir);
+	expect(watcher).toBeDefined();
+	watcher!.emit("change", "rename", "tables.list");
 }
 
 async function waitFor(condition: () => boolean, timeoutMs = 3000): Promise<void> {
@@ -178,7 +204,7 @@ describe("FooterDataProvider reftable branch detection", () => {
 			const onBranchChange = vi.fn();
 			provider.onBranchChange(onBranchChange);
 
-			writeFileSync(join(reftableDir, "tables.list"), "1\n");
+			emitReftableChange(reftableDir);
 			await waitFor(() => vi.mocked(execFile).mock.calls.length === 1);
 
 			expect(vi.mocked(execFile)).toHaveBeenCalledTimes(1);
@@ -199,9 +225,9 @@ describe("FooterDataProvider reftable branch detection", () => {
 			expect(provider.getGitBranch()).toBe("main");
 			vi.mocked(execFile).mockClear();
 
-			writeFileSync(join(reftableDir, "tables.list"), "1\n");
-			writeFileSync(join(reftableDir, "tables.list"), "2\n");
-			writeFileSync(join(reftableDir, "tables.list"), "3\n");
+			emitReftableChange(reftableDir);
+			emitReftableChange(reftableDir);
+			emitReftableChange(reftableDir);
 			await waitFor(() => vi.mocked(execFile).mock.calls.length === 1);
 			await new Promise((resolve) => setTimeout(resolve, 650));
 
@@ -222,7 +248,7 @@ describe("FooterDataProvider reftable branch detection", () => {
 			const onBranchChange = vi.fn();
 			provider.onBranchChange(onBranchChange);
 
-			writeFileSync(join(reftableDir, "tables.list"), "1\n");
+			emitReftableChange(reftableDir);
 			await waitFor(() => vi.mocked(execFile).mock.calls.length === 1);
 			await waitFor(() => provider.getGitBranch() === "foo");
 

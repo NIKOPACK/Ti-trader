@@ -201,15 +201,16 @@ export class ModelSelectorComponent extends Container implements Focusable {
 			try {
 				await this.modelRuntime.refresh({ allowNetwork: false, signal: this.refreshAbortController.signal });
 				if (this.closed) return;
-				this.loadModelsFromSnapshot();
-				this.filterModels(this.searchInput.getValue());
 				this.refreshStatusMessage = "Using cached model catalogs.";
 				this.refreshStatusSuccess = false;
+				this.loadModelsFromSnapshot();
+				this.filterModels(this.searchInput.getValue());
 				this.tui.requestRender();
 			} catch (error) {
 				if (this.closed) return;
 				this.refreshStatusMessage = "";
 				this.errorMessage = error instanceof Error ? error.message : String(error);
+				this.updateList();
 				this.tui.requestRender();
 			}
 			return;

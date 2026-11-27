@@ -48,6 +48,7 @@ describe("model selector filter resets selection to top", () => {
 		harnesses.push(harness);
 
 		const current = harness.getModel("alpha-1")!;
+		vi.spyOn(harness.session.modelRuntime, "isModelNetworkEnabled").mockReturnValue(false);
 		const selector = new ModelSelectorComponent(
 			createFakeTui(),
 			current,
@@ -59,9 +60,7 @@ describe("model selector filter resets selection to top", () => {
 
 		await vi.waitFor(() => {
 			const rendered = stripAnsi(selector.render(120).join("\n"));
-			expect(
-				rendered.includes("Model catalogs refreshed.") || rendered.includes("Using cached model catalogs."),
-			).toBe(true);
+			expect(rendered).toContain("Using cached model catalogs.");
 		});
 
 		// Current model (alpha-1) is sorted first, so selection starts on row 0.
@@ -97,6 +96,7 @@ describe("model selector filter resets selection to top", () => {
 		const alpha1 = harness.getModel("alpha-1")!;
 		const alpha2 = harness.getModel("alpha-2")!;
 		const alpha3 = harness.getModel("alpha-3")!;
+		vi.spyOn(harness.session.modelRuntime, "isModelNetworkEnabled").mockReturnValue(false);
 
 		// Scoped list is intentionally not in current-model-first order; the
 		// current model (alpha-1) sits at index 2.
@@ -111,9 +111,7 @@ describe("model selector filter resets selection to top", () => {
 
 		await vi.waitFor(() => {
 			const rendered = stripAnsi(selector.render(120).join("\n"));
-			expect(
-				rendered.includes("Model catalogs refreshed.") || rendered.includes("Using cached model catalogs."),
-			).toBe(true);
+			expect(rendered).toContain("Using cached model catalogs.");
 		});
 
 		// Selection starts on the current model (alpha-1), which is row 2 here.

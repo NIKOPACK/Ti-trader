@@ -130,6 +130,23 @@ function fixture() {
 }
 
 describe("explicit Paper risk-cycle migration", () => {
+	it("allows switching scopes and resetting Paper risk with an unrelated unresolved mutation", () => {
+		const f = fixture();
+		f.store.transact!((state) => {
+			state.accountRisk![f.unrelated[0]].mutation = {
+				id: "pending-cancel",
+				kind: "cancel",
+				symbol: "BTC/USDT",
+				orderIds: ["old-order"],
+			};
+		});
+		const pending = f.store.load().accountRisk![f.unrelated[0]];
+		const replacement = f.engine.beginMaintenance("runtime-replacement");
+		f.engine.cancelMaintenance(replacement.id);
+		const reset = f.engine.beginMaintenance("paper-reset");
+		f.engine.resetPaperRisk(reset.id);
+		expect(f.store.load().accountRisk![f.unrelated[0]]).toEqual(pending);
+	});
 	it("resets all market scopes of only this Paper account, preserving limits and execution history", async () => {
 		const f = fixture();
 		const historical = f.journal.prepare(

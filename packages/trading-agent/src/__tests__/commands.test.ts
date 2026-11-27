@@ -41,6 +41,10 @@ const trading = vi.hoisted(() => ({
 	recoverExecutions: vi.fn(async () => ({ examined: 1, reconciled: 0, unresolved: 1, issues: [] })),
 	listAuditEvents: vi.fn(() => []),
 	tradingEngine: {
+		accountRisk: {
+			state: vi.fn<() => { mutation: { id: string } } | undefined>(),
+			reconcileMutation: vi.fn<() => Promise<void>>(),
+		},
 		getBalances: vi.fn(async () => [{ asset: "USDT", free: 1200, used: 100, total: 1300, quoteValue: 1300 }]),
 		getPositions: vi.fn(async () => [
 			{
@@ -164,6 +168,8 @@ describe("trading commands", () => {
 		trading.config.language = "en-US";
 		trading.config.quoteCurrency = "USDT";
 		trading.config.orderApproval = "confirm";
+		trading.tradingEngine.accountRisk.state.mockReset();
+		trading.tradingEngine.accountRisk.reconcileMutation.mockReset();
 		trading.tradingEngine.risk.usage.mockReturnValue({
 			used: 0,
 			reserved: 100,
@@ -293,8 +299,30 @@ describe("trading commands", () => {
 		await registerCommands().get("recovery")!.handler("", ctx);
 		expect(trading.tradingEngine.listExecutions).toHaveBeenCalledOnce();
 		expect(trading.recoverExecutions).not.toHaveBeenCalled();
+		expect(trading.tradingEngine.accountRisk.reconcileMutation).not.toHaveBeenCalled();
 		expect(trading.resolveExecution).not.toHaveBeenCalled();
 		expect(ctx.ui.confirm).not.toHaveBeenCalled();
+	});
+
+	it.each([true, false])("reports account mutation recovery alongside execution recovery (%s)", async (resolved) => {
+		const guard = trading.tradingEngine.accountRisk;
+		guard.state.mockReturnValue({ mutation: { id: "pending-setting" } });
+		guard.reconcileMutation.mockImplementation(async () => {
+			if (resolved) guard.state.mockReturnValue(undefined);
+		});
+		await registerCommands().get("recovery")!.handler("run", commandContext(true));
+		expect(trading.recoverExecutions).toHaveBeenCalledOnce();
+		expect(guard.reconcileMutation).toHaveBeenCalledOnce();
+		expect(appendEntry).toHaveBeenCalledWith(
+			"trading:table",
+			expect.objectContaining({
+				lines: expect.arrayContaining([
+					resolved
+						? "Account mutation pending-setting reconciled."
+						: "Account mutation pending-setting is still unresolved.",
+				]),
+			}),
+		);
 	});
 
 	it.each([true, false])(

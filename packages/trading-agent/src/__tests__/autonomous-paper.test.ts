@@ -163,6 +163,44 @@ function fixture(futures = false, accountLimits = limits) {
 }
 
 describe("autonomous Paper execution loop without real models or venues", () => {
+	it("survives a read-only maintenance fence that is later cancelled", async () => {
+		const { engine, client } = fixture();
+		let now = Date.now();
+		const state = new AutonomousStore(createMemoryMonitoringStore(), engine.getExecutionScope());
+		state.mutate((current) => {
+			current.control = "running";
+		});
+		const runtime = new AutonomousRuntime({
+			config,
+			state,
+			model: { run: async () => "Wait", stop: async () => {} },
+			supervise: () => superviseAccountRisk(engine, { timeoutMs: 1000, protectionAttempts: 2 }),
+			ticker: (symbol) => engine.getTicker(symbol),
+			block: (reason) => engine.accountRisk!.block(reason),
+			recover: async () => {},
+			now: () => now,
+		});
+		await runtime.initialize();
+		const maintenance = engine.beginMaintenance("runtime-replacement");
+		try {
+			await expect(runtime.tick()).resolves.toBeUndefined();
+			expect(state.read().failures.at(-1)?.reason).toBe("account-maintenance");
+		} finally {
+			engine.cancelMaintenance(maintenance.id);
+		}
+		try {
+			now += config.pollIntervalMs;
+			await runtime.tick();
+			expect(state.read().lastAccountFingerprint).toBeDefined();
+			const replacement = engine.beginMaintenance("runtime-replacement");
+			engine.completeMaintenance(replacement.id);
+			now += config.pollIntervalMs;
+			await expect(runtime.tick()).rejects.toThrow(/generation changed/);
+		} finally {
+			await runtime.stop();
+			await client.close();
+		}
+	});
 	it("rejects an opening whose projected liquidation distance violates hard risk", async () => {
 		const { engine, client } = fixture(true, { ...limits, minLiquidationDistancePct: 20 });
 		const plan = await engine.prepareOrder("buy", { symbol: "BTC/USDT:USDT", type: "market", amount: 1 });

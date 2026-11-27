@@ -2,6 +2,7 @@ import type { ExtensionAPI, ExtensionCommandContext, ExtensionContext } from "@e
 import type { Balance } from "@nikopack/ti-trading-engine";
 import { AccountSwitchConfirmationRequired, getTrading } from "./context.ts";
 import { isSupportedExchangeId, SUPPORTED_EXCHANGES } from "./exchanges.ts";
+import { failureCode } from "./failure-code.ts";
 import { createHealthViewHandler, createTradingStatus } from "./health.ts";
 import { orderApprovalLabel, t, translate } from "./i18n.ts";
 import { waitForIdleBeforeMutation } from "./monitor-shared.ts";
@@ -847,6 +848,30 @@ export function createTradingExtension() {
 					}
 					if (parts.length === 1 && parts[0] === "run") {
 						const report = await trading.recoverExecutions();
+						const guard = engine.accountRisk;
+						const mutation = guard?.state()?.mutation;
+						const accountResults: string[] = [];
+						if (guard && mutation) {
+							try {
+								await guard.reconcileMutation();
+								accountResults.push(
+									translate(
+										language,
+										guard.state()?.mutation?.id === mutation.id
+											? "recoveryAccountPending"
+											: "recoveryAccountReconciled",
+										{ id: mutation.id },
+									),
+								);
+							} catch (error) {
+								accountResults.push(
+									translate(language, "recoveryAccountFailed", {
+										id: mutation.id,
+										reason: failureCode(error),
+									}),
+								);
+							}
+						}
 						updateStatus(ctx);
 						show(t(language, "titleRecovery"), [
 							translate(language, "recoveryRunReport", {
@@ -855,6 +880,7 @@ export function createTradingExtension() {
 								unresolved: report.unresolved,
 							}),
 							...report.issues.map((issue) => `${issue.executionId}: ${issue.issue}`),
+							...accountResults,
 						]);
 						return;
 					}

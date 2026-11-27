@@ -53,6 +53,7 @@ export {
 } from "./engine.ts";
 export { errorMessage } from "./error-message.ts";
 export {
+	AccountMaintenanceError,
 	accountRiskKey,
 	EXECUTION_HISTORY_LIMIT,
 	type ExecutionEvidence,
