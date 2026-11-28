@@ -233,8 +233,8 @@ export class SubmissionStatusUnknownError extends AggregateError {
 /** Only use when the adapter proves this request was never accepted. */
 export class SubmissionRejectedError extends Error {
 	readonly submissionStatus = "rejected" as const;
-	constructor(message = "Exchange rejected the submission") {
-		super(message);
+	constructor(message = "Exchange rejected the submission", options?: ErrorOptions) {
+		super(message, options);
 		this.name = "SubmissionRejectedError";
 	}
 }

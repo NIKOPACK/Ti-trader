@@ -568,7 +568,11 @@ describe("structured live order review", () => {
 
 	it.each(["paper", "unattended", "headless"] as const)("preserves the %s submission policy", async (policy) => {
 		const f = fixture(
-			policy === "paper" ? { mode: "paper" } : { orderApproval: policy === "unattended" ? "unattended" : "confirm" },
+			policy === "paper"
+				? { mode: "paper" }
+				: policy === "unattended"
+					? { orderApproval: "unattended", risk: { ...DEFAULT_CONFIG.risk, maxOpenNotional: 10_000 } }
+					: { orderApproval: "confirm" },
 		);
 		const ctx = rpcContext();
 		ctx.hasUI = false;

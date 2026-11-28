@@ -1393,7 +1393,12 @@ describe("trading order tools", () => {
 
 	it("submits a live order without a confirmation prompt when order approval is unattended", async () => {
 		const { placeOrder, runtime } = createRuntime({
-			config: { ...DEFAULT_CONFIG, mode: "live", orderApproval: "unattended" },
+			config: {
+				...DEFAULT_CONFIG,
+				mode: "live",
+				orderApproval: "unattended",
+				risk: { ...DEFAULT_CONFIG.risk, maxOpenNotional: 10_000 },
+			},
 			balances: [{ asset: "USDT", free: 10_000, used: 0, total: 10_000, quoteValue: 10_000 }],
 		});
 		vi.spyOn(runtime.tradingEngine.risk, "reserve").mockRestore();

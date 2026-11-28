@@ -22,6 +22,7 @@ import { amountStepFromCcxtPrecision } from "./ccxt-precision.ts";
 import { getSpotCostBasis } from "./ccxt-spot-cost-basis.ts";
 import type { ExchangeCredentials, FuturesMarginType, FuturesPositionMode, MarketType } from "./client-types.ts";
 import { contractSizeForMarket } from "./contract-size.ts";
+import { errorMessage } from "./error-message.ts";
 import { validateOrderInput } from "./order-input.ts";
 import {
 	type Balance,
@@ -43,6 +44,25 @@ import {
 	timeframeDurationMs,
 } from "./types.ts";
 import { type LiveVenueProfile, resolveLiveVenue } from "./venues/index.ts";
+
+/** Marks the point where an order request may reach the exchange. */
+interface SubmissionStage {
+	sent: boolean;
+}
+
+/**
+ * Validation, market loading and leverage or margin setup all happen before any
+ * order request is sent, so a failure there cannot have created an order.
+ */
+async function rejectBeforeSend<T>(submit: (stage: SubmissionStage) => Promise<T>): Promise<T> {
+	const stage: SubmissionStage = { sent: false };
+	try {
+		return await submit(stage);
+	} catch (error) {
+		if (stage.sent || error instanceof SubmissionRejectedError) throw error;
+		throw new SubmissionRejectedError(errorMessage(error), { cause: error });
+	}
+}
 
 /** Live trading client backed by a ccxt exchange instance with API credentials. */
 export class CcxtExchangeClient implements ExchangeClient {
@@ -748,6 +768,10 @@ export class CcxtExchangeClient implements ExchangeClient {
 	}
 
 	async placeOrder(input: PlaceOrderInput): Promise<PlaceOrderResult> {
+		return rejectBeforeSend((stage) => this.sendOrder(input, stage));
+	}
+
+	private async sendOrder(input: PlaceOrderInput, stage: SubmissionStage): Promise<PlaceOrderResult> {
 		const { isLimitExecution: isLimitExec, isTrigger } = validateOrderInput(input);
 		const clientOrderId = input.clientOrderId ?? generateClientOrderId();
 		this.venue.validateClientOrderId?.(clientOrderId, "clientOrderId");
@@ -904,6 +928,7 @@ export class CcxtExchangeClient implements ExchangeClient {
 				input.side,
 				input.trailingPercent as number,
 			);
+			stage.sent = true;
 			try {
 				const order = await this.venue.placeNativeSpotTrailing(this.exchange, {
 					symbol: input.symbol,
@@ -963,6 +988,7 @@ export class CcxtExchangeClient implements ExchangeClient {
 				: {}),
 			...(input.closePosition && isTrigger ? { closePosition: true } : {}),
 		};
+		stage.sent = true;
 		try {
 			const order = await this.exchange.createOrder(
 				input.symbol,
@@ -1003,6 +1029,10 @@ export class CcxtExchangeClient implements ExchangeClient {
 	}
 
 	async placeOcoOrder(input: PlaceOcoOrderInput): Promise<PlaceOcoOrderResult> {
+		return rejectBeforeSend((stage) => this.sendOcoOrder(input, stage));
+	}
+
+	private async sendOcoOrder(input: PlaceOcoOrderInput, stage: SubmissionStage): Promise<PlaceOcoOrderResult> {
 		if (input.side !== "buy" && input.side !== "sell") throw new Error("Order side must be buy or sell");
 		if (!Number.isFinite(input.amount) || input.amount <= 0) throw new Error("amount must be positive");
 		if (!Number.isFinite(input.stopLossPrice) || input.stopLossPrice <= 0)
@@ -1052,6 +1082,7 @@ export class CcxtExchangeClient implements ExchangeClient {
 		const unsupportedOco = this.venue.unsupportedOcoSideReason(input.side);
 		if (unsupportedOco) throw new Error(`${unsupportedOco} [errorCategory=UNSUPPORTED_ORDER_TYPE]`);
 		let accepted = false;
+		stage.sent = true;
 		try {
 			if (this.venue.placeNativeSpotOco) {
 				const result = await this.venue.placeNativeSpotOco(this.exchange, {

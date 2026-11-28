@@ -327,6 +327,22 @@ describe("trading configuration", () => {
 			validateTradingConfig({ ...DEFAULT_CONFIG, risk: { ...DEFAULT_CONFIG.risk, maxOrderNotional: 0 } }),
 		).toThrow();
 	});
+	it("validates the optional leverage and open-exposure ceilings", () => {
+		const futures = { ...DEFAULT_CONFIG, exchange: "binance", marketType: "usdm-futures" as const, leverage: 10 };
+		expect(() => validateTradingConfig({ ...futures, risk: { ...futures.risk, maxLeverage: 20 } })).not.toThrow();
+		expect(() => validateTradingConfig({ ...futures, risk: { ...futures.risk, maxLeverage: 5 } })).toThrow(
+			/leverage must not exceed risk.maxLeverage/,
+		);
+		expect(() => validateTradingConfig({ ...futures, risk: { ...futures.risk, maxLeverage: 126 } })).toThrow(
+			/integer from 1 to 125/,
+		);
+		expect(() =>
+			validateTradingConfig({ ...DEFAULT_CONFIG, risk: { ...DEFAULT_CONFIG.risk, maxOpenNotional: 499 } }),
+		).toThrow(/maxOpenNotional must be at least maxOrderNotional/);
+		expect(() =>
+			validateTradingConfig({ ...DEFAULT_CONFIG, risk: { ...DEFAULT_CONFIG.risk, maxOpenNotional: 5_000 } }),
+		).not.toThrow();
+	});
 	it("rejects invalid position-guard settings", () => {
 		expect(() =>
 			validateTradingConfig({ ...DEFAULT_CONFIG, monitor: { ...DEFAULT_CONFIG.monitor, alertLossPct: 0 } }),

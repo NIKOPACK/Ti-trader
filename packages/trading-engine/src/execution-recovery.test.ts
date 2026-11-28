@@ -129,10 +129,14 @@ function fixture() {
 		close: async () => {},
 	};
 	const engine = (accountId = "fixture-account", client = exchange) =>
-		new TradingEngine({ ...config, mode: client.mode }, client, store, undefined, {
-			durability: "memory",
-			accountId,
-		});
+		new TradingEngine(
+			// Unattended live entries require an open-exposure cap.
+			{ ...config, mode: client.mode, risk: { ...config.risk, maxOpenNotional: 100_000 } },
+			client,
+			store,
+			undefined,
+			{ durability: "memory", accountId },
+		);
 	return {
 		engine,
 		store,

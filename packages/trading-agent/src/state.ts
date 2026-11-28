@@ -5,6 +5,7 @@ import {
 	type ExecutionJournalState,
 	type FuturesMarginType,
 	type FuturesPositionMode,
+	isCcxtExchangeId,
 	isTradingAuditState,
 	type MarketType,
 	type RiskLimits,
@@ -217,15 +218,24 @@ export function validateTradingConfig(config: TradingConfig): void {
 		throw new Error("positionMode must be one-way or hedge");
 	if (typeof config.exchange !== "string" || config.exchange.trim() === "")
 		throw new Error("exchange must be a non-empty string");
+	if (!isCcxtExchangeId(config.exchange))
+		throw new Error(`Unknown exchange "${config.exchange}"; use a ccxt exchange id such as binance, okx or bybit`);
 	if (typeof config.quoteCurrency !== "string" || !/^[A-Z0-9_-]+$/.test(config.quoteCurrency)) {
 		throw new Error("quoteCurrency must contain only uppercase letters, numbers, '_' or '-'");
 	}
-	const { maxOrderNotional, maxDailyNotional, allowedSymbols } = config.risk;
+	const { maxOrderNotional, maxDailyNotional, allowedSymbols, maxLeverage, maxOpenNotional } = config.risk;
 	if (!Number.isFinite(maxOrderNotional) || maxOrderNotional <= 0)
 		throw new Error("risk.maxOrderNotional must be positive");
 	if (!Number.isFinite(maxDailyNotional) || maxDailyNotional < maxOrderNotional) {
 		throw new Error("risk.maxDailyNotional must be at least maxOrderNotional");
 	}
+	if (maxLeverage !== undefined) {
+		if (!Number.isInteger(maxLeverage) || maxLeverage < 1 || maxLeverage > 125)
+			throw new Error("risk.maxLeverage must be an integer from 1 to 125");
+		if (config.leverage > maxLeverage) throw new Error("leverage must not exceed risk.maxLeverage");
+	}
+	if (maxOpenNotional !== undefined && (!Number.isFinite(maxOpenNotional) || maxOpenNotional < maxOrderNotional))
+		throw new Error("risk.maxOpenNotional must be at least maxOrderNotional");
 	if (
 		!Array.isArray(allowedSymbols) ||
 		allowedSymbols.some(

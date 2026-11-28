@@ -84,6 +84,15 @@ export class UnattendedTradingConfirmationRequired extends Error {
 	}
 }
 
+export class UnattendedExposureCapRequired extends Error {
+	readonly code = "UNATTENDED_EXPOSURE_CAP_REQUIRED" as const;
+
+	constructor(message: string) {
+		super(message);
+		this.name = "UnattendedExposureCapRequired";
+	}
+}
+
 type DeepReadonly<Value> = Value extends (...args: never[]) => unknown
 	? Value
 	: Value extends readonly (infer Item)[]
@@ -310,14 +319,20 @@ export class TradingRuntime {
 		if (configSnapshot(this.config) === configSnapshot(next)) return;
 		validateTradingConfig(next);
 		const alreadyLiveUnattended = current.mode === "live" && current.orderApproval === "unattended";
-		if (
-			next.mode === "live" &&
-			next.orderApproval === "unattended" &&
-			!alreadyLiveUnattended &&
-			patch.confirmUnattendedTrading !== true
-		) {
+		const liveUnattended = next.mode === "live" && next.orderApproval === "unattended";
+		if (liveUnattended && !alreadyLiveUnattended && patch.confirmUnattendedTrading !== true) {
 			throw new UnattendedTradingConfirmationRequired(
 				"Switching order approval to unattended submits live orders without a per-order confirmation. Retry after an explicit operator confirmation.",
+			);
+		}
+		// Entering unattended live trading, or removing the cap while in it, requires an open-exposure cap.
+		if (
+			liveUnattended &&
+			next.risk.maxOpenNotional === undefined &&
+			(!alreadyLiveUnattended || current.risk.maxOpenNotional !== undefined)
+		) {
+			throw new UnattendedExposureCapRequired(
+				"Unattended live trading requires risk.maxOpenNotional, a cap on gross open exposure. Set it in /settings (Risk) first.",
 			);
 		}
 		this.tradingEngine.recordConfigurationChange();
@@ -388,6 +403,9 @@ export class TradingRuntime {
 					"Paper account reset would delete existing orders, positions, or balances; confirm the reset explicitly before retrying",
 				);
 			}
+			// Invalidate first: a failed reset must never authorize plans against a new ledger.
+			// Archiving plans touches neither the ledger nor risk state, so its failure releases the fence.
+			new PlanStore(resolve(PAPER_DIR, "..")).markPaperReset(previousEngine.getExecutionScope());
 		} catch (error) {
 			try {
 				previousEngine.cancelMaintenance(maintenance.id);
@@ -396,8 +414,7 @@ export class TradingRuntime {
 			}
 			throw error;
 		}
-		// Invalidate first: a failed reset must never authorize plans against a new ledger.
-		new PlanStore(resolve(PAPER_DIR, "..")).markPaperReset(previousEngine.getExecutionScope());
+		// From here on the ledger may be partly reset: a failure keeps the fence for operator recovery.
 		await client.resetAccount(targetStartQuote);
 		// Both ledgers must be durable before atomically resetting quota and old-cycle risk memory.
 		previousEngine.resetPaperRisk(maintenance.id);
@@ -477,45 +494,39 @@ export class TradingRuntime {
 			throw new Error("Cannot replace the trading engine with unresolved executions; inspect /recovery");
 		const previousEngine = this.tradingEngine;
 		const maintenance = previousEngine.beginMaintenance("runtime-replacement");
+		const oldClient = this.client;
+		const replaceClient = requiresClientReplace(this.config, nextConfig);
+		let nextClient: ExchangeClient | undefined;
+		let nextEngine: TradingEngine;
+		let nextMarketDataView: MarketDataClient;
+		let recoveryReport: RecoveryReport;
 		try {
 			if (requiresPaperFeeRateChange(this.config, nextConfig)) await this.confirmPaperFeeRateChange();
 			if (requiresAccountSwitchConfirmation(this.config, nextConfig))
 				await this.confirmAccountSwitch(confirmAccountSwitch);
+			nextClient = replaceClient ? await this.createClient(nextConfig) : oldClient;
+			if (!nextClient) throw new Error("Trading runtime not initialized");
+			nextEngine = this.createEngine(nextConfig, nextClient, maintenance.nextGeneration);
+			recoveryReport = await nextEngine.recoverExecutions();
+			nextMarketDataView = createMarketDataView(nextClient);
+			saveTradingConfig(nextConfig);
 		} catch (error) {
+			// Nothing is committed yet: release the fence so the old runtime keeps trading.
+			const cleanupErrors: unknown[] = [];
+			if (replaceClient && nextClient) {
+				try {
+					await nextClient.close();
+				} catch (closeError) {
+					cleanupErrors.push(closeError);
+				}
+			}
 			try {
 				previousEngine.cancelMaintenance(maintenance.id);
 			} catch (cancelError) {
-				throw new AggregateError([error, cancelError], "Configuration inspection and fence cancellation failed");
+				cleanupErrors.push(cancelError);
 			}
-			throw error;
-		}
-		const oldClient = this.client;
-		const replaceClient = requiresClientReplace(this.config, nextConfig);
-		const nextClient = replaceClient ? await this.createClient(nextConfig) : oldClient;
-		if (!nextClient) throw new Error("Trading runtime not initialized");
-		let nextEngine: TradingEngine;
-		let nextMarketDataView: MarketDataClient;
-		try {
-			nextEngine = this.createEngine(nextConfig, nextClient, maintenance.nextGeneration);
-			this.recoveryReport = await nextEngine.recoverExecutions();
-			nextMarketDataView = createMarketDataView(nextClient);
-		} catch (error) {
-			try {
-				if (replaceClient) await nextClient.close();
-			} catch (closeError) {
-				throw new AggregateError([error, closeError], "Failed to initialize replacement trading runtime");
-			}
-			throw error;
-		}
-
-		try {
-			saveTradingConfig(nextConfig);
-		} catch (error) {
-			try {
-				if (replaceClient) await nextEngine.close();
-			} catch (closeError) {
-				throw new AggregateError([error, closeError], "Failed to persist replacement trading configuration");
-			}
+			if (cleanupErrors.length > 0)
+				throw new AggregateError([error, ...cleanupErrors], "Configuration replacement and cleanup failed");
 			throw error;
 		}
 
@@ -523,18 +534,28 @@ export class TradingRuntime {
 		this.engine = nextEngine;
 		this.client = nextClient;
 		this.marketDataView = nextMarketDataView;
+		this.recoveryReport = recoveryReport;
 		previousEngine.retireSubmissions();
 		// The new runtime is fully installed (config saved, engine and client
-		// swapped) before the old client retires. A close failure must surface
-		// to the caller unchanged instead of being swallowed: the switch already
-		// happened, so the cleanup error is the only remaining observable signal.
-		if (replaceClient) await oldClient?.close();
+		// swapped) before the old client retires. The switch already happened, so
+		// the fence is completed either way and a close failure is still surfaced.
+		let closeError: unknown;
+		if (replaceClient) {
+			try {
+				await oldClient?.close();
+			} catch (error) {
+				closeError = error;
+			}
+		}
 		try {
 			nextEngine.completeMaintenance(maintenance.id);
 		} catch (error) {
 			nextEngine.retireSubmissions();
-			throw error;
+			throw closeError === undefined
+				? error
+				: new AggregateError([closeError, error], "Old client close and maintenance completion failed");
 		}
+		if (closeError !== undefined) throw closeError;
 	}
 
 	private createEngine(
@@ -626,7 +647,12 @@ function toEngineConfig(config: ReadonlyTradingConfig): TradingEngineConfig {
 		marketType: config.marketType,
 		positionMode: config.positionMode,
 		quoteCurrency: config.quoteCurrency,
-		risk: { ...config.risk, allowedSymbols: [...config.risk.allowedSymbols] },
+		risk: {
+			...config.risk,
+			allowedSymbols: [...config.risk.allowedSymbols],
+			// The operator's configured leverage is the ceiling unless risk.maxLeverage raises it.
+			maxLeverage: config.risk.maxLeverage ?? config.leverage,
+		},
 	};
 }
 
@@ -663,19 +689,29 @@ export async function initTrading(overrides: { mode?: TradingMode; exchange?: st
 	const initialize = async (): Promise<TradingRuntime> => {
 		const previous = runtime;
 		const maintenance = previous?.tradingEngine.beginMaintenance("runtime-replacement");
-		if (maintenance) runtimeInstallations.add(maintenance);
-		const next = await TradingRuntime.init(overrides, maintenance);
+		let next: TradingRuntime;
+		try {
+			if (maintenance) runtimeInstallations.add(maintenance);
+			next = await TradingRuntime.init(overrides, maintenance);
+		} catch (error) {
+			// Nothing was installed: release the fence so the previous runtime keeps trading.
+			if (!previous || !maintenance) throw error;
+			runtimeInstallations.delete(maintenance);
+			try {
+				previous.tradingEngine.cancelMaintenance(maintenance.id);
+			} catch (cancelError) {
+				throw new AggregateError([error, cancelError], "Runtime replacement and fence cancellation failed");
+			}
+			throw error;
+		}
+		// The replacement is initialized; install it even if the previous client fails to close.
+		let closeError: unknown;
 		if (previous) {
 			previous.tradingEngine.retireSubmissions();
 			try {
 				await previous.close();
 			} catch (error) {
-				try {
-					await next.close();
-				} catch (closeError) {
-					throw new AggregateError([error, closeError], "Failed to replace the process trading runtime");
-				}
-				throw error;
+				closeError = error;
 			}
 		}
 		runtime = next;
@@ -684,9 +720,12 @@ export async function initTrading(overrides: { mode?: TradingMode; exchange?: st
 				next.tradingEngine.completeMaintenance(maintenance.id);
 			} catch (error) {
 				next.tradingEngine.retireSubmissions();
-				throw error;
+				throw closeError === undefined
+					? error
+					: new AggregateError([closeError, error], "Previous runtime close and maintenance completion failed");
 			}
 		}
+		if (closeError !== undefined) throw closeError;
 		return next;
 	};
 	const result = initializationTail.then(initialize, initialize);

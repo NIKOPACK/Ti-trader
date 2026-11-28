@@ -310,6 +310,14 @@ export class TradingSettingsPanel implements Component {
 				case "risk-max-notional":
 					await trading.patchConfig({ risk: { maxDailyNotional: Number(value) } });
 					break;
+				case "risk-max-open":
+					await trading.patchConfig({
+						risk: { maxOpenNotional: value.trim() === "" ? undefined : Number(value) },
+					});
+					break;
+				case "risk-max-leverage":
+					await trading.patchConfig({ risk: { maxLeverage: value.trim() === "" ? undefined : Number(value) } });
+					break;
 				case "risk-allowed":
 					await trading.patchConfig({
 						risk: {
@@ -645,6 +653,36 @@ export class TradingSettingsPanel implements Component {
 							t(language, "riskAllowed"),
 							cfg.risk.allowedSymbols.join(", "),
 							t(language, "riskEditSymbols"),
+							innerDone,
+						),
+				},
+				{
+					id: "risk-max-open",
+					label: t(language, "riskMaxOpen"),
+					currentValue:
+						cfg.risk.maxOpenNotional === undefined
+							? t(language, "riskUnset")
+							: `${cfg.risk.maxOpenNotional} ${cfg.quoteCurrency}`,
+					submenu: (_current, innerDone) =>
+						this.riskInput(
+							t(language, "riskMaxOpen"),
+							cfg.risk.maxOpenNotional === undefined ? "" : String(cfg.risk.maxOpenNotional),
+							t(language, "riskEditOptionalValue"),
+							innerDone,
+						),
+				},
+				{
+					id: "risk-max-leverage",
+					label: t(language, "riskMaxLeverage"),
+					currentValue:
+						cfg.risk.maxLeverage === undefined
+							? translate(language, "riskLeverageDefault", { value: cfg.leverage })
+							: `${cfg.risk.maxLeverage}x`,
+					submenu: (_current, innerDone) =>
+						this.riskInput(
+							t(language, "riskMaxLeverage"),
+							cfg.risk.maxLeverage === undefined ? "" : String(cfg.risk.maxLeverage),
+							t(language, "riskEditLeverage"),
 							innerDone,
 						),
 				},

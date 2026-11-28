@@ -149,6 +149,13 @@ function checkBalance(
 		reject(`No finite free ${asset} balance was returned during order preflight`, true);
 	}
 	let required = plan.side === "sell" && !futures ? plan.amount : plan.notional;
+	if (!futures && plan.side === "buy" && feeRate !== undefined) {
+		// A known taker fee is charged on top of a spot buy; sells pay it from the proceeds.
+		if (!Number.isFinite(feeRate) || feeRate < 0 || feeRate >= 1) {
+			reject("Taker fee rate is unavailable during order preflight", true);
+		}
+		required += plan.notional * feeRate;
+	}
 	if (futures) {
 		const leverage = getEffectiveLeverage(plan.input.symbol);
 		if (!Number.isFinite(leverage) || leverage < 1) {

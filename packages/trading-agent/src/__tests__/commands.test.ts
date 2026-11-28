@@ -9,7 +9,7 @@ import type { TradingLanguage } from "../state.ts";
 import { renderTradingTable, type TableData } from "../table.ts";
 
 const trading = vi.hoisted(() => ({
-	mode: "paper" as const,
+	mode: "paper" as "paper" | "live",
 	config: {
 		language: "en-US" as TradingLanguage,
 		exchange: "okx",
@@ -17,9 +17,15 @@ const trading = vi.hoisted(() => ({
 		quoteCurrency: "USDT",
 		orderApproval: "confirm" as "confirm" | "unattended",
 		monitor: { enabled: false },
-		risk: { maxOrderNotional: 500, maxDailyNotional: 2000, allowedSymbols: [] as string[] },
+		risk: {
+			maxOrderNotional: 500,
+			maxDailyNotional: 2000,
+			allowedSymbols: [] as string[],
+			maxOpenNotional: undefined as number | undefined,
+		},
 	},
 	setMode: vi.fn(async (_mode: "paper" | "live") => {}),
+	setExchange: vi.fn(async (_exchange: string) => {}),
 	setOrderApproval: vi.fn(async (_mode: "confirm" | "unattended") => {}),
 	setLanguage: vi.fn(async (_language: TradingLanguage) => {}),
 	getExecutionScope: () => ({
@@ -165,9 +171,11 @@ describe("trading commands", () => {
 		shutdownHandler = undefined;
 		sessionStartHandlers.length = 0;
 		eventHandlers.clear();
+		trading.mode = "paper";
 		trading.config.language = "en-US";
 		trading.config.quoteCurrency = "USDT";
 		trading.config.orderApproval = "confirm";
+		trading.config.risk.maxOpenNotional = undefined;
 		trading.tradingEngine.accountRisk.state.mockReset();
 		trading.tradingEngine.accountRisk.reconcileMutation.mockReset();
 		trading.tradingEngine.risk.usage.mockReturnValue({
@@ -525,6 +533,35 @@ describe("trading commands", () => {
 			"Switching to unattended live trading requires interactive confirmation",
 			"error",
 		);
+	});
+
+	it("refuses unattended live approval until an open-exposure cap is configured", async () => {
+		trading.mode = "live";
+		const command = registerCommands().get("approval");
+		if (!command) throw new Error("approval command was not registered");
+		const ctx = commandContext(true);
+
+		await command.handler("unattended", ctx);
+
+		expect(ctx.ui.confirm).not.toHaveBeenCalled();
+		expect(trading.setOrderApproval).not.toHaveBeenCalled();
+		expect(ctx.ui.notify).toHaveBeenCalledWith(expect.stringContaining("risk.maxOpenNotional"), "error");
+
+		trading.config.risk.maxOpenNotional = 5_000;
+		await command.handler("unattended", ctx);
+		expect(trading.setOrderApproval).toHaveBeenCalledWith("unattended", { confirmUnattendedTrading: true });
+	});
+
+	it("rejects an unknown exchange id before waiting for the agent or switching", async () => {
+		const command = registerCommands().get("exchange");
+		if (!command) throw new Error("exchange command was not registered");
+		const ctx = commandContext(false);
+
+		await command.handler("binanse", ctx);
+
+		expect(ctx.waitForIdle).not.toHaveBeenCalled();
+		expect(trading.setExchange).not.toHaveBeenCalled();
+		expect(ctx.ui.notify).toHaveBeenCalledWith(expect.stringContaining('Unknown exchange "binanse"'), "error");
 	});
 
 	it("switches back to confirm without an extra confirmation", async () => {

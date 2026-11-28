@@ -6,10 +6,11 @@ import {
 	type RiskReservation,
 	type RiskStateStore,
 } from "@nikopack/ti-trading-risk";
-import { AccountRiskGuard, isProtectiveExit } from "./account-risk.ts";
+import { AccountRiskGuard, isProtectiveExit, verifiedReducingOrder } from "./account-risk.ts";
 import { boundedLookup } from "./bounded-lookup.ts";
 import { getTradingCapabilities, supportsCorrelatedLookup } from "./capabilities.ts";
 import type { FuturesPositionMode } from "./client-types.ts";
+import { errorMessage } from "./error-message.ts";
 import {
 	ExecutionJournal,
 	type ExecutionJournalOptions,
@@ -42,6 +43,7 @@ import {
 	confirmationSnapshotChanged,
 	marketEvidenceChanged,
 	type OrderConfirmationEvidence,
+	OrderPreflightError,
 	type OrderPreflightResult,
 	preflightOco,
 	preflightOrder,
@@ -400,6 +402,11 @@ export class TradingEngine {
 	}
 	async setLeverage(symbol: string, leverage: number, intentId?: string, signal?: AbortSignal) {
 		signal?.throwIfAborted();
+		const ceiling = this.config.risk.maxLeverage;
+		if (ceiling !== undefined && !(leverage <= ceiling))
+			throw new Error(
+				`Leverage ${leverage}x exceeds risk.maxLeverage ${ceiling}x; only the operator can raise this limit`,
+			);
 		let mutationId: string | undefined;
 		if (this.accountRisk?.state()) {
 			if (this.getExecutionStatus().unresolved.length)
@@ -545,7 +552,69 @@ export class TradingEngine {
 			feeRate: this.exchangeClient.feeRate,
 		});
 		if (!prepared.countTowardsDailyLimit && !replacementIds) await this.verifyReduction(input);
+		if (prepared.countTowardsDailyLimit) {
+			this.assertEntryLeverage(input.symbol);
+			await this.assertOpenExposureFits(result.evidence.notional);
+		}
 		return result;
+	}
+
+	/** Opening futures orders must not run above the operator's leverage ceiling. */
+	private assertEntryLeverage(symbol: string): void {
+		const ceiling = this.config.risk.maxLeverage;
+		if (ceiling === undefined || !symbol.includes(":")) return;
+		const leverage = this.getEffectiveLeverage(symbol);
+		if (!(leverage <= ceiling))
+			throw new OrderPreflightError(
+				`Effective leverage ${leverage}x on ${symbol} exceeds risk.maxLeverage ${ceiling}x; lower it before opening exposure`,
+			);
+	}
+
+	/**
+	 * Gross open exposure after this opening order: valued positions plus
+	 * pending orders that can add exposure. Unknown valuation fails closed.
+	 */
+	private async assertOpenExposureFits(notional: number): Promise<void> {
+		const cap = this.config.risk.maxOpenNotional;
+		if (cap === undefined) return;
+		let exposure = 0;
+		try {
+			const [positions, orders] = await Promise.all([
+				this.marketDataClient.getPositions(),
+				this.marketDataClient.getOpenOrders(),
+			]);
+			for (const position of positions) {
+				if (position.quoteValue === undefined || !Number.isFinite(position.quoteValue))
+					throw new OrderPreflightError(`Open exposure cannot be valued: ${position.symbol}`, true);
+				exposure += Math.abs(position.quoteValue);
+			}
+			const scope = { positionMode: this.config.positionMode };
+			const groups = new Set<string>();
+			for (const order of orders) {
+				// Spot sells cannot borrow, and verified reductions cannot add exposure.
+				if (order.status !== "open" || (!order.symbol.includes(":") && order.side === "sell")) continue;
+				if (positions.some((position) => verifiedReducingOrder(order, position, scope))) continue;
+				const group = order.ocoGroup ?? order.id;
+				if (groups.has(group)) continue;
+				groups.add(group);
+				let price = Math.max(order.price ?? 0, order.stopPrice ?? 0);
+				if (!(price > 0)) price = (await this.marketDataClient.getTicker(order.symbol)).last ?? Number.NaN;
+				const pending = order.remaining * price;
+				if (!Number.isFinite(pending) || pending < 0)
+					throw new OrderPreflightError(`Open order exposure cannot be valued: ${order.symbol}`, true);
+				exposure += pending;
+			}
+		} catch (error) {
+			if (error instanceof OrderPreflightError) throw error;
+			throw new OrderPreflightError(
+				`Open exposure unavailable during order preflight: ${errorMessage(error)}`,
+				true,
+			);
+		}
+		if (exposure + notional > cap * (1 + 1e-12))
+			throw new OrderPreflightError(
+				`Open exposure ${exposure.toFixed(2)} plus this order ${notional.toFixed(2)} ${this.quoteCurrency} exceeds risk.maxOpenNotional ${cap}`,
+			);
 	}
 
 	async placeOrder(
@@ -639,6 +708,7 @@ export class TradingEngine {
 				});
 				if (!prepared.countTowardsDailyLimit)
 					await this.verifyReduction({ ...input, type: "stop_market", stopPrice: input.stopLossPrice });
+				else await this.assertOpenExposureFits(result.evidence.riskNotional);
 				return result;
 			},
 			policy,
@@ -707,6 +777,17 @@ export class TradingEngine {
 			throw new PreparedPlanError(`${label} plan is already being submitted`);
 		}
 		if (countTowardsDailyLimit) this.risk.assertNewExposureAllowed();
+		if (
+			countTowardsDailyLimit &&
+			this.mode === "live" &&
+			!policy.confirm &&
+			policy.allowUnconfirmedLive === true &&
+			this.config.risk.maxOpenNotional === undefined
+		) {
+			throw new PreparedPlanError(
+				"Unattended live entries require risk.maxOpenNotional; configure an open-exposure cap or confirm each order",
+			);
+		}
 		this.inFlightPlans.add(plan);
 		let initial: Awaited<ReturnType<TradingEngine["revalidatePreparedPlan"]>>;
 		let execution: ExecutionRecord;
@@ -779,6 +860,14 @@ export class TradingEngine {
 					if (countTowardsDailyLimit && current.account && current.account.notional > execution.notional) {
 						throw new PreparedPlanError("Account notional increased after reservation; prepare a fresh intent");
 					}
+					// The claim was reserved before confirmation. Grow it before the operator
+					// sees a requote or the order is sent, so the ledger re-checks every limit.
+					const requiredNotional = Math.max(
+						current.preflight.evidence.notional,
+						current.preflight.evidence.riskNotional,
+					);
+					if (countTowardsDailyLimit && requiredNotional > execution.notional)
+						execution = journal.growReservation(execution.id, requiredNotional);
 					if (!confirmationSnapshotChanged(confirmation, current.preflight)) break;
 					confirmation = toPreparedPlanConfirmation(current.preflight, summarize, true);
 				} catch (error) {

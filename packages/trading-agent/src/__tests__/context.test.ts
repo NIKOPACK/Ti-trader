@@ -1,7 +1,12 @@
 import type { Order, Position } from "@nikopack/ti-trading-engine";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { validateLiveVenueCredentials } from "../../../trading-engine/src/venues/index.ts";
-import { getTrading, TradingRuntime, UnattendedTradingConfirmationRequired } from "../context.ts";
+import {
+	getTrading,
+	TradingRuntime,
+	UnattendedExposureCapRequired,
+	UnattendedTradingConfirmationRequired,
+} from "../context.ts";
 
 /**
  * Deterministic replacement tests: the engine package's client/engine classes
@@ -351,11 +356,32 @@ describe("TradingRuntime client replacement", () => {
 			UnattendedTradingConfirmationRequired,
 		);
 		expect(runtime.config.orderApproval).toBe("confirm");
+		await expect(
+			runtime.patchConfig({ orderApproval: "unattended", confirmUnattendedTrading: true }),
+		).rejects.toBeInstanceOf(UnattendedExposureCapRequired);
+		expect(runtime.config.orderApproval).toBe("confirm");
 
-		await runtime.patchConfig({ orderApproval: "unattended", confirmUnattendedTrading: true });
+		await runtime.patchConfig({
+			orderApproval: "unattended",
+			confirmUnattendedTrading: true,
+			risk: { maxOpenNotional: 1_000 },
+		});
 		expect(runtime.config.orderApproval).toBe("unattended");
+		await expect(runtime.patchConfig({ risk: { maxOpenNotional: undefined } })).rejects.toBeInstanceOf(
+			UnattendedExposureCapRequired,
+		);
+		expect(runtime.config.risk.maxOpenNotional).toBe(1_000);
 		await runtime.patchConfig({ orderApproval: "confirm" });
 		expect(runtime.config.orderApproval).toBe("confirm");
+	});
+
+	it("passes the configured leverage to the engine as the default leverage ceiling", async () => {
+		const runtime = await TradingRuntime.init({ mode: "paper", exchange: "binance" });
+		const engineRisk = () =>
+			(runtime.tradingEngine as unknown as { config: { risk: { maxLeverage?: number } } }).config;
+		expect(engineRisk().risk.maxLeverage).toBe(1);
+		await runtime.patchConfig({ risk: { maxLeverage: 5 } });
+		expect(engineRisk().risk.maxLeverage).toBe(5);
 	});
 
 	it("rejects paper unattended switching to live unattended without confirmation", async () => {
@@ -373,6 +399,7 @@ describe("TradingRuntime client replacement", () => {
 			mode: "live",
 			orderApproval: "unattended",
 			confirmUnattendedTrading: true,
+			risk: { maxOpenNotional: 1_000 },
 		});
 		expect(runtime.config.mode).toBe("live");
 		expect(runtime.config.orderApproval).toBe("unattended");

@@ -201,6 +201,7 @@ ${numberedLoop}
 
 - Per-order notional limit: ${risk.maxOrderNotional} ${config.quoteCurrency}. Total notional limit: ${risk.maxDailyNotional} ${config.quoteCurrency} ${config.mode === "paper" ? "(cumulative in paper mode: it does NOT reset daily; only the user can reset it via /risk reset or /paper reset — never assume it recovers)" : "(per day, resets automatically at date rollover)"}. These are enforced by the runtime and cannot be overridden by you.
 - ${risk.allowedSymbols.length > 0 ? `Only these symbols may be traded: ${risk.allowedSymbols.join(", ")}.` : "All symbols are allowed."}
+- ${risk.maxOpenNotional === undefined ? "No open-exposure cap is configured." : `Gross open exposure (positions plus pending entries plus the new order) may not exceed ${risk.maxOpenNotional} ${config.quoteCurrency}.`}${futuresSession ? ` Futures leverage may not exceed ${risk.maxLeverage ?? config.leverage}x; only the operator can raise this.` : ""}
 - NEVER spend more than a small fraction of total account value on a single position unless the user explicitly instructed otherwise (a sane default is <= 10-20%).
 - ALWAYS check get_balance before opening exposure and get_positions before reducing or closing it.
 - ${protectionRule} State the levels in your trade plan.

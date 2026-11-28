@@ -10,6 +10,7 @@ The ledger is independent of exchange adapters, persistence formats, prompts, an
 
 - `check(symbol, notional)` validates an order against `maxOrderNotional`, `maxDailyNotional` (used plus reserved), the quote currency, and `allowedSymbols` without mutating state.
 - `reserve(symbol, notional)` atomically claims daily quota and returns a single-use reservation; `commit()` settles the claim into used quota, `release()` returns it. Persistence failures after exchange submission surface as `RiskCommitError` with reconciliation metadata. `listPendingReservations()` enumerates unresolved claims; `reconcileReservation(id, outcome)` commits or releases a standalone retained claim by id without trusting a caller-supplied notional. Quota settlement neither resends an order nor proves the original request was rejected.
+- `growReservation(id, notional, executionId)` raises an execution-linked claim in one transaction after re-running the per-order, allowlist, unresolved-execution and daily checks; the daily check excludes the claim's own current notional. It never shrinks a claim.
 - Live-mode daily usage resets automatically at the UTC day boundary; in-flight reservations carry over into the next day. Paper-mode usage only resets via an explicit `reset()`.
 - Corrupt or inconsistent persisted state fails closed with `RiskReservationStateError`.
 

@@ -72,7 +72,7 @@ vi.mock("ccxt", () => {
 		}
 		async close() {}
 	}
-	return { default: { binance: PublicMarketFixture, TICK_SIZE: 4, DECIMAL_PLACES: 2 } };
+	return { default: { exchanges: ["binance"], binance: PublicMarketFixture, TICK_SIZE: 4, DECIMAL_PLACES: 2 } };
 });
 
 const limits: AccountRiskLimits = {

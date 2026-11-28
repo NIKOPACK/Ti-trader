@@ -52,6 +52,7 @@ export {
 	type TradingEngineSubmissionPolicy,
 } from "./engine.ts";
 export { errorMessage } from "./error-message.ts";
+export { isCcxtExchangeId } from "./exchange-id.ts";
 export {
 	AccountMaintenanceError,
 	accountRiskKey,

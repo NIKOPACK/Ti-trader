@@ -14,6 +14,7 @@ const fixtures = vi.hoisted(() => ({
 }));
 vi.mock("ccxt", () => ({
 	default: {
+		exchanges: ["binance"],
 		binance: class {
 			async loadMarkets() {
 				return {};

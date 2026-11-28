@@ -408,7 +408,7 @@ describe("TradingEngine identity and reservations", () => {
 		expect(trading.risk.usage()).toMatchObject({ used: 0, reserved: 0 });
 	});
 
-	it("requires an explicit confirmation policy for live submissions", async () => {
+	it("requires an explicit confirmation policy and an exposure cap for unattended live entries", async () => {
 		const placeOrder = vi.fn(async () => ({
 			order: clientOrder({ symbol: "BTC/USDT", side: "buy", type: "market", amount: 1 }),
 		}));
@@ -416,10 +416,20 @@ describe("TradingEngine identity and reservations", () => {
 		const plan = await live.prepareOrder("buy", { symbol: "BTC/USDT", type: "market", amount: 1 });
 
 		await expect(live.placeOrder(plan)).rejects.toThrow(/explicit confirmation callback/);
-		expect(placeOrder).not.toHaveBeenCalled();
-		expect(live.risk.usage()).toMatchObject({ used: 0, reserved: 0 });
 		await expect(
 			live.placeOrder(await live.prepareOrder("buy", { symbol: "BTC/USDT", type: "market", amount: 1 }), {
+				allowUnconfirmedLive: true,
+			}),
+		).rejects.toThrow(/Unattended live entries require risk\.maxOpenNotional/);
+		expect(placeOrder).not.toHaveBeenCalled();
+		expect(live.risk.usage()).toMatchObject({ used: 0, reserved: 0 });
+		const capped = new TradingEngine(
+			{ ...config, mode: "live", risk: { ...config.risk, maxOpenNotional: 1_000 } },
+			client({ mode: "live", placeOrder }),
+			stateStore(),
+		);
+		await expect(
+			capped.placeOrder(await capped.prepareOrder("buy", { symbol: "BTC/USDT", type: "market", amount: 1 }), {
 				allowUnconfirmedLive: true,
 			}),
 		).resolves.toBeDefined();
@@ -853,6 +863,101 @@ describe("TradingEngine identity and reservations", () => {
 		expect(prompts).toBe(PREPARED_PLAN_MAX_CONFIRMATIONS);
 		expect(submit).not.toHaveBeenCalled();
 		expect(trading.risk.usage()).toMatchObject({ used: 0, reserved: 0 });
+	});
+
+	it("releases a confirmed order whose requote would exceed maxOrderNotional", async () => {
+		let price = 100;
+		const exchange = client({
+			getTicker: async () => ({ symbol: "BTC/USDT", timestamp: 1, last: price }),
+		});
+		const submit = vi.spyOn(exchange, "placeOrder");
+		const trading = new TradingEngine(config, exchange, stateStore());
+		const plan = await trading.prepareOrder("buy", { symbol: "BTC/USDT", type: "market", amount: 4.95 });
+		let prompts = 0;
+		const confirm = async () => {
+			prompts++;
+			price = 103;
+			return true;
+		};
+
+		await expect(trading.placeOrder(plan, { confirm })).rejects.toThrow(/exceeds maxOrderNotional 500/);
+		expect(prompts).toBe(1);
+		expect(submit).not.toHaveBeenCalled();
+		expect(trading.risk.usage()).toMatchObject({ used: 0, reserved: 0 });
+	});
+
+	it("releases a confirmed order whose requote would exceed maxDailyNotional", async () => {
+		let price = 100;
+		const exchange = client({
+			getTicker: async () => ({ symbol: "BTC/USDT", timestamp: 1, last: price }),
+		});
+		const submit = vi.spyOn(exchange, "placeOrder");
+		const trading = new TradingEngine(
+			{ ...config, risk: { ...config.risk, maxOrderNotional: 1_000, maxDailyNotional: 1_000 } },
+			exchange,
+			stateStore(),
+		);
+		await trading.placeOrder(await trading.prepareOrder("buy", { symbol: "BTC/USDT", type: "market", amount: 5 }));
+		expect(trading.risk.usage()).toMatchObject({ used: 500, reserved: 0 });
+		const plan = await trading.prepareOrder("buy", { symbol: "BTC/USDT", type: "market", amount: 4.95 });
+		const confirm = async () => {
+			price = 102;
+			return true;
+		};
+
+		await expect(trading.placeOrder(plan, { confirm })).rejects.toThrow(/maxDailyNotional 1000/);
+		expect(submit).toHaveBeenCalledTimes(1);
+		expect(trading.risk.usage()).toMatchObject({ used: 500, reserved: 0 });
+	});
+
+	it("re-reserves an admitted requote before the operator sees it", async () => {
+		let price = 100;
+		const exchange = client({
+			getTicker: async () => ({ symbol: "BTC/USDT", timestamp: 1, last: price }),
+		});
+		const trading = new TradingEngine(config, exchange, stateStore());
+		const plan = await trading.prepareOrder("buy", { symbol: "BTC/USDT", type: "market", amount: 1 });
+		const reservedAtPrompt: number[] = [];
+		const confirm = async () => {
+			reservedAtPrompt.push(trading.risk.usage().reserved);
+			price = 105;
+			return true;
+		};
+
+		await trading.placeOrder(plan, { confirm });
+		expect(reservedAtPrompt).toEqual([100, 105]);
+		expect(trading.risk.usage()).toMatchObject({ reserved: 0 });
+	});
+
+	it("lets recovery release a grown claim that was never submitted", async () => {
+		let price = 100;
+		const store = stateStore();
+		const exchange = client({
+			getTicker: async () => ({ symbol: "BTC/USDT", timestamp: 1, last: price }),
+		});
+		const submit = vi.spyOn(exchange, "placeOrder");
+		const trading = new TradingEngine(config, exchange, store);
+		const plan = await trading.prepareOrder("buy", { symbol: "BTC/USDT", type: "market", amount: 1 });
+		let prompts = 0;
+		const confirm = async () => {
+			prompts++;
+			if (prompts === 1) {
+				price = 105;
+				return true;
+			}
+			// A second process recovers the account while the operator still reviews the requote.
+			const report = await new TradingEngine(config, client(), store).recoverExecutions();
+			expect(report).toMatchObject({ reconciled: 1, unresolved: 0 });
+			return true;
+		};
+
+		await expect(trading.placeOrder(plan, { confirm })).rejects.toThrow();
+		expect(prompts).toBe(2);
+		expect(submit).not.toHaveBeenCalled();
+		expect(trading.risk.usage()).toMatchObject({ used: 0, reserved: 0 });
+		expect(trading.listExecutions()).toEqual([
+			expect.objectContaining({ status: "reconciled", revision: 1, notional: 105 }),
+		]);
 	});
 
 	it.each([
@@ -1324,7 +1429,7 @@ describe("TradingEngine identity and reservations", () => {
 		const limits = {
 			...config,
 			mode: "live" as const,
-			risk: { ...config.risk, maxOrderNotional: 110, maxDailyNotional: 110 },
+			risk: { ...config.risk, maxOrderNotional: 110, maxDailyNotional: 110, maxOpenNotional: 1_000 },
 		};
 		const trading = new TradingEngine(limits, exchange, store);
 		const policy = { allowUnconfirmedLive: true };
@@ -2058,5 +2163,150 @@ describe("Live cancellation protection with account hard risk", () => {
 		const cancel = vi.spyOn(exchange, "cancelOrder");
 		await liveAccountEngine(exchange).cancelOrder("stop-2", "BTC/USDT");
 		expect(cancel).toHaveBeenCalledOnce();
+	});
+});
+
+describe("TradingEngine operator ceilings", () => {
+	const symbol = "BTC/USDT:USDT";
+	const futuresMarket = {
+		getMarketInfo: async () => ({
+			symbol,
+			base: "BTC",
+			quote: "USDT",
+			marketType: "swap" as const,
+			contract: true,
+			linear: true,
+			contractSize: 1,
+			active: true,
+		}),
+	};
+	const openOrder = (id: string, orderSymbol: string, side: "buy" | "sell", amount: number, price: number): Order => ({
+		id,
+		symbol: orderSymbol,
+		side,
+		type: "limit",
+		price,
+		amount,
+		filled: 0,
+		remaining: amount,
+		cost: 0,
+		status: "open",
+		timestamp: 1,
+	});
+
+	it("refuses leverage changes above risk.maxLeverage", async () => {
+		const exchange = client(futuresMarket);
+		const setLeverage = vi.spyOn(exchange, "setLeverage");
+		const trading = new TradingEngine(
+			{ ...futuresConfig, risk: { ...futuresConfig.risk, maxLeverage: 5 } },
+			exchange,
+			stateStore(),
+		);
+
+		await expect(trading.setLeverage(symbol, 6)).rejects.toThrow(/exceeds risk\.maxLeverage 5x/);
+		expect(setLeverage).not.toHaveBeenCalled();
+		await trading.setLeverage(symbol, 5);
+		expect(setLeverage).toHaveBeenCalledWith(symbol, 5);
+	});
+
+	it("refuses futures entries above the leverage ceiling but keeps reductions", async () => {
+		const exchange = client({
+			...futuresMarket,
+			getEffectiveLeverage: () => 10,
+			getPositions: async () => [
+				{ symbol, asset: "BTC", amount: 1, positionSide: "LONG" as const, quoteValue: 100 },
+			],
+		});
+		const submit = vi.spyOn(exchange, "placeOrder");
+		const trading = new TradingEngine(
+			{ ...futuresConfig, risk: { ...futuresConfig.risk, maxLeverage: 5 } },
+			exchange,
+			stateStore(),
+		);
+
+		await expect(
+			trading.placeOrder(await trading.prepareOrder("buy", { symbol, type: "market", amount: 1 })),
+		).rejects.toThrow(/Effective leverage 10x on BTC\/USDT:USDT exceeds risk\.maxLeverage 5x/);
+		expect(submit).not.toHaveBeenCalled();
+		expect(trading.risk.usage()).toMatchObject({ used: 0, reserved: 0 });
+		await trading.placeOrder(
+			await trading.prepareOrder("sell", { symbol, type: "market", amount: 1, reduceOnly: true }),
+		);
+		expect(submit).toHaveBeenCalledOnce();
+	});
+
+	it("caps gross open exposure including pending entries and fails closed on unknown valuation", async () => {
+		let positions: Position[] = [{ symbol: "SOL/USDT", asset: "SOL", amount: 10, quoteValue: 200 }];
+		const exchange = client({
+			getPositions: async () => positions,
+			getOpenOrders: async () => [
+				openOrder("eth-buy", "ETH/USDT", "buy", 2, 50),
+				openOrder("sol-sell", "SOL/USDT", "sell", 10, 20),
+			],
+		});
+		const submit = vi.spyOn(exchange, "placeOrder");
+		const trading = new TradingEngine(
+			{ ...config, risk: { ...config.risk, maxOpenNotional: 500 } },
+			exchange,
+			stateStore(),
+		);
+
+		// 200 held + 100 pending buy + 200 new = 500; the pending spot sell adds nothing.
+		await trading.placeOrder(await trading.prepareOrder("buy", { symbol: "BTC/USDT", type: "market", amount: 2 }));
+		expect(submit).toHaveBeenCalledTimes(1);
+		await expect(
+			trading.placeOrder(await trading.prepareOrder("buy", { symbol: "BTC/USDT", type: "market", amount: 2.01 })),
+		).rejects.toThrow(/exceeds risk\.maxOpenNotional 500/);
+		positions = [{ symbol: "SOL/USDT", asset: "SOL", amount: 10 }];
+		await expect(
+			trading.placeOrder(await trading.prepareOrder("buy", { symbol: "BTC/USDT", type: "market", amount: 1 })),
+		).rejects.toThrow(/Open exposure cannot be valued: SOL\/USDT/);
+		// Exits are never capped.
+		await trading.placeOrder(await trading.prepareOrder("sell", { symbol: "BTC/USDT", type: "market", amount: 1 }));
+		expect(submit).toHaveBeenCalledTimes(2);
+		expect(trading.risk.usage()).toMatchObject({ reserved: 0 });
+	});
+
+	it("checks OCO buys against the cap at their worst-case notional", async () => {
+		const exchange = client({
+			getPositions: async () => [{ symbol: "SOL/USDT", asset: "SOL", amount: 10, quoteValue: 400 }],
+		});
+		const submitOco = vi.spyOn(exchange, "placeOcoOrder");
+		const trading = new TradingEngine(
+			{ ...config, risk: { ...config.risk, maxOpenNotional: 500 } },
+			exchange,
+			stateStore(),
+		);
+		const plan = await trading.prepareOcoOrder({
+			symbol: "BTC/USDT",
+			side: "buy",
+			amount: 1,
+			stopLossPrice: 110,
+			takeProfitPrice: 90,
+		});
+
+		await expect(trading.placeOco(plan)).rejects.toThrow(/plus this order 110\.00 USDT exceeds/);
+		expect(submitOco).not.toHaveBeenCalled();
+	});
+
+	it("re-checks open exposure after confirmation", async () => {
+		let positions: Position[] = [];
+		const exchange = client({ getPositions: async () => positions });
+		const submit = vi.spyOn(exchange, "placeOrder");
+		const trading = new TradingEngine(
+			{ ...config, risk: { ...config.risk, maxOpenNotional: 500 } },
+			exchange,
+			stateStore(),
+		);
+		const plan = await trading.prepareOrder("buy", { symbol: "BTC/USDT", type: "market", amount: 2 });
+		const confirm = async () => {
+			// Another order fills while the operator reviews this one.
+			positions = [{ symbol: "ETH/USDT", asset: "ETH", amount: 4, quoteValue: 400 }];
+			return true;
+		};
+
+		await expect(trading.placeOrder(plan, { confirm })).rejects.toThrow(/exceeds risk\.maxOpenNotional 500/);
+		expect(submit).not.toHaveBeenCalled();
+		expect(trading.risk.usage()).toMatchObject({ used: 0, reserved: 0 });
 	});
 });

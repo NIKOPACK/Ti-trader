@@ -1,5 +1,5 @@
 import type { ExtensionAPI, ExtensionCommandContext, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import type { Balance } from "@nikopack/ti-trading-engine";
+import { type Balance, isCcxtExchangeId } from "@nikopack/ti-trading-engine";
 import { AccountSwitchConfirmationRequired, getTrading } from "./context.ts";
 import { isSupportedExchangeId, SUPPORTED_EXCHANGES } from "./exchanges.ts";
 import { failureCode } from "./failure-code.ts";
@@ -538,6 +538,10 @@ export function createTradingExtension() {
 						ctx.ui.notify(t(language, "approvalUnattendedNeedsUi"), "error");
 						return;
 					}
+					if (trading.mode === "live" && trading.config.risk.maxOpenNotional === undefined) {
+						ctx.ui.notify(t(language, "approvalUnattendedNeedsCap"), "error");
+						return;
+					}
 					const confirmed = await ctx.ui.confirm(
 						t(language, "confirmUnattendedTitle"),
 						t(language, "confirmUnattendedMessage"),
@@ -584,6 +588,10 @@ export function createTradingExtension() {
 						}),
 						"info",
 					);
+					return;
+				}
+				if (!isCcxtExchangeId(target)) {
+					ctx.ui.notify(translate(trading.config.language, "unknownExchange", { target }), "error");
 					return;
 				}
 				await applyRuntimeSwitch(
@@ -761,6 +769,22 @@ export function createTradingExtension() {
 						quote: trading.config.quoteCurrency,
 						policy: t(language, usage.resetPolicy === "manual" ? "riskQuotaCumulative" : "riskQuotaDaily"),
 					}),
+					translate(language, "riskMaxOpenLine", {
+						value:
+							risk.maxOpenNotional === undefined
+								? t(language, "riskUnset")
+								: `${fmt(risk.maxOpenNotional)} ${trading.config.quoteCurrency}`,
+					}),
+					...(trading.config.marketType === "spot"
+						? []
+						: [
+								translate(language, "riskMaxLeverageLine", {
+									value:
+										risk.maxLeverage === undefined
+											? translate(language, "riskLeverageDefault", { value: trading.config.leverage })
+											: `${risk.maxLeverage}x`,
+								}),
+							]),
 					usedLabel,
 					translate(language, "riskReservedLine", {
 						value: fmt(usage.reserved),

@@ -966,6 +966,32 @@ export class ExecutionJournal {
 			state.executions.protections = state.executions.protections.filter((target) => target.id !== id);
 		});
 	}
+	/**
+	 * Raise a never-started execution's quota claim before it is submitted. The
+	 * risk ledger re-checks its limits in the same transaction. The revision is
+	 * the send-permission CAS token and stays unchanged: a never-started record
+	 * must still settle at revision 1.
+	 */
+	growReservation(id: string, notional: number): ExecutionRecord {
+		if (!Number.isFinite(notional) || notional <= 0)
+			throw new Error("Execution notional must be positive and finite");
+		return this.transact((state, risk) => {
+			assertExecutionAdmission(state, this.admissionGeneration);
+			const entry = this.find(state, id);
+			if (entry.status !== "prepared" || !entry.reservationId)
+				throw new ExecutionRecoveryError(id, "stale preparation");
+			if (notional <= entry.notional) return entry;
+			risk.growReservation(entry.reservationId, notional, entry.id);
+			entry.notional = notional;
+			entry.updatedAt = this.clock.now().toISOString();
+			appendTradingAuditEvent(
+				state,
+				{ kind: "execution", mode: entry.scope.mode, executionId: entry.id, action: "reservation-grown" },
+				entry.updatedAt,
+			);
+			return entry;
+		});
+	}
 	begin(id: string, riskRevision?: number): ExecutionRecord {
 		return this.transact((state, risk) => {
 			assertExecutionAdmission(state, this.admissionGeneration);

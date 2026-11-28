@@ -60,9 +60,13 @@ import {
 	type PlaceOrderInput,
 	type PlaceOrderResult,
 	type Position,
+	SubmissionRejectedError,
 	type Ticker,
 	timeframeDurationMs,
 } from "./types.ts";
+
+/** Writes the submitted order to the ledger; everything before it is a definite rejection. */
+type SubmissionCommit = (write: () => void) => void;
 
 const PAPER_LOCK_OPTIONS = {
 	// Age alone cannot revoke a suspended writer; only verified dead local owners are recoverable.
@@ -366,6 +370,26 @@ export class PaperExchangeClient implements ExchangeClient {
 
 	private persistAllUnlocked(): void {
 		this.persistAccountsUnlocked(true, true);
+	}
+
+	/**
+	 * Run one order submission. A failure before `commit` proves this order was
+	 * never written: every operation reloads the ledger from disk, so nothing from
+	 * the attempt survives. Failures from the commit onward, including a lock
+	 * release failure after a successful write, stay ambiguous.
+	 */
+	private async runSubmission<T>(operation: (commit: SubmissionCommit) => Promise<T>): Promise<T> {
+		let committing = false;
+		const commit: SubmissionCommit = (write) => {
+			committing = true;
+			write();
+		};
+		try {
+			return await this.runAccountOperation(() => operation(commit));
+		} catch (error) {
+			if (committing || error instanceof SubmissionRejectedError) throw error;
+			throw new SubmissionRejectedError(errorMessage(error), { cause: error });
+		}
 	}
 
 	private runAccountOperation<T>(operation: () => Promise<T> | T): Promise<T> {
@@ -1023,7 +1047,7 @@ export class PaperExchangeClient implements ExchangeClient {
 	}
 
 	private async submitPaperOrder(input: PlaceOrderInput, replacementIds?: string[]): Promise<PlaceOrderResult> {
-		return this.runAccountOperation(async () => {
+		return this.runSubmission(async (commit) => {
 			if (this.isFuturesSymbol(input.symbol)) {
 				if (this.marketType === "spot") throw new Error("Futures markets are disabled in spot mode");
 				const ticker = await this.futuresExchange.fetchTicker(input.symbol);
@@ -1032,7 +1056,7 @@ export class PaperExchangeClient implements ExchangeClient {
 				// this order is rejected, and the same last price is used to fill.
 				await this.settleOpenOrdersUnlocked(new Map([[input.symbol, futuresReferencePrice(ticker)]]));
 				if (replacementIds) this.cancelForReplacement(input, replacementIds);
-				return this.placeFuturesOrder(await this.normalizeOrderInput(input, ticker), ticker);
+				return this.placeFuturesOrder(await this.normalizeOrderInput(input, ticker), ticker, commit);
 			}
 			await this.settleOpenOrdersUnlocked();
 			if (replacementIds) this.cancelForReplacement(input, replacementIds);
@@ -1050,6 +1074,7 @@ export class PaperExchangeClient implements ExchangeClient {
 				const price = ticker.last;
 				if (!isFinitePositive(price)) throw new Error(`No finite positive price available for ${input.symbol}`);
 				const fill = this.executeFill(input.symbol, input.side, input.amount, price, input.clientOrderId);
+				commit(() => this.persist());
 				return {
 					order: toOrder(fill.order),
 					fee: fill.fee,
@@ -1080,13 +1105,13 @@ export class PaperExchangeClient implements ExchangeClient {
 			order.lastCheckedAt = order.timestamp;
 			this.nextOrderId++;
 			this.account.orders.push(order);
-			this.persist();
+			commit(() => this.persist());
 			return { order: toOrder(order) };
 		});
 	}
 
 	async placeOcoOrder(input: PlaceOcoOrderInput): Promise<PlaceOcoOrderResult> {
-		return this.runAccountOperation(async () => {
+		return this.runSubmission(async (commit) => {
 			await this.settleOpenOrdersUnlocked();
 			if (this.isFuturesSymbol(input.symbol))
 				throw new Error("Paper futures OCO orders are not supported; use one reduce-only protective order instead");
@@ -1146,7 +1171,7 @@ export class PaperExchangeClient implements ExchangeClient {
 			const profitLeg = makeLeg("take_profit_market", takeProfitPrice, input.aboveClientOrderId);
 			this.reserve(input.side, input.symbol, amount, reservePrice);
 			this.account.orders.push(stopLeg, profitLeg);
-			this.persist();
+			commit(() => this.persist());
 			return { orders: [toOrder(stopLeg), toOrder(profitLeg)] };
 		});
 	}
@@ -1393,7 +1418,11 @@ export class PaperExchangeClient implements ExchangeClient {
 		}
 	}
 
-	private async placeFuturesOrder(input: PlaceOrderInput, ticker: CcxtTicker): Promise<PlaceOrderResult> {
+	private async placeFuturesOrder(
+		input: PlaceOrderInput,
+		ticker: CcxtTicker,
+		commit: SubmissionCommit,
+	): Promise<PlaceOrderResult> {
 		const price = ticker.last;
 		if (!isFinitePositive(price)) throw new Error(`No finite positive price available for ${input.symbol}`);
 		if (
@@ -1404,7 +1433,11 @@ export class PaperExchangeClient implements ExchangeClient {
 		) {
 			throw new Error("closePosition is supported only for market, stop_market or take_profit_market orders");
 		}
-		if (input.type === "market") return this.executeFuturesFill(input, price, true);
+		if (input.type === "market") {
+			const result = this.executeFuturesFill(input, price);
+			commit(() => this.persistAll());
+			return result;
+		}
 		const prepared = this.prepareFuturesFill(input);
 		const order: PaperOrder = {
 			id: String(this.nextOrderId),
@@ -1427,16 +1460,12 @@ export class PaperExchangeClient implements ExchangeClient {
 		order.lastCheckedAt = order.timestamp;
 		this.nextOrderId++;
 		this.futuresAccount.orders.push(order);
-		this.persistAll();
+		commit(() => this.persistAll());
 		return { order: toOrder(order) };
 	}
 
-	private executeFuturesFill(
-		input: PlaceOrderInput,
-		price: number,
-		persist: boolean,
-		existing?: PaperOrder,
-	): PlaceOrderResult {
+	/** Applies a fill in memory; the caller persists it as part of its own transaction. */
+	private executeFuturesFill(input: PlaceOrderInput, price: number, existing?: PaperOrder): PlaceOrderResult {
 		const account = this.futuresAccount;
 		const { positionSide, entryKey, current, currentQty, currentLots, currentSettings, requested, reducing } =
 			this.prepareFuturesFill(input, existing?.id);
@@ -1533,7 +1562,6 @@ export class PaperExchangeClient implements ExchangeClient {
 		});
 		this.cancelOrphanedFuturesReduceOrders();
 		this.refreshFuturesOpeningReserves();
-		if (persist) this.persistAll();
 		return { order: toOrder(order), fee };
 	}
 
@@ -2082,14 +2110,8 @@ export class PaperExchangeClient implements ExchangeClient {
 	}
 
 	/** Fill a (market) order immediately at the given price. */
-	private executeFill(
-		symbol: string,
-		side: "buy" | "sell",
-		amount: number,
-		price: number,
-		clientOrderId?: string,
-		persist = true,
-	) {
+	/** Applies a fill in memory; the caller persists it as part of its own transaction. */
+	private executeFill(symbol: string, side: "buy" | "sell", amount: number, price: number, clientOrderId?: string) {
 		const asset = baseAsset(symbol, this.quoteCurrency);
 		const notional = amount * price;
 		const fee = notional * this.feeRate;
@@ -2154,7 +2176,6 @@ export class PaperExchangeClient implements ExchangeClient {
 			realizedPnl,
 			timestamp: order.timestamp,
 		});
-		if (persist) this.persist();
 		return { order, fee };
 	}
 
@@ -2288,7 +2309,6 @@ export class PaperExchangeClient implements ExchangeClient {
 						clientOrderId: order.clientOrderId,
 					},
 					fillPrice,
-					false,
 					order,
 				);
 			} catch (error) {
@@ -2318,7 +2338,7 @@ export class PaperExchangeClient implements ExchangeClient {
 		// temporary market-order record created by executeFill: a crash at that
 		// point would leave the original resting order open and fill it twice after
 		// restart. The canonical order replacement below is the only commit.
-		const fill = this.executeFill(order.symbol, order.side, order.amount - order.filled, fillPrice, undefined, false);
+		const fill = this.executeFill(order.symbol, order.side, order.amount - order.filled, fillPrice);
 		// executeFill creates the canonical trade and a temporary closed order;
 		// retain the original order id in order history instead.
 		account.orders = account.orders.filter((o) => o.id !== fill.order.id);

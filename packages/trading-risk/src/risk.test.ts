@@ -24,7 +24,11 @@ function ledger(mode: "paper" | "live" = "paper", initial = 0, date = "2026-01-0
 		quoteCurrency: "USDT",
 		risk: { maxOrderNotional: 500, maxDailyNotional: 1_000, allowedSymbols: [] },
 	};
-	return { risk: new RiskLedger(config, store, { now: () => new Date("2026-01-01T00:00:00Z") }), state: () => state };
+	return {
+		risk: new RiskLedger(config, store, { now: () => new Date("2026-01-01T00:00:00Z") }),
+		state: () => state,
+		edit: (mutate: (current: TradingRiskState) => void) => mutate(state),
+	};
 }
 
 describe("RiskLedger", () => {
@@ -149,6 +153,15 @@ describe("RiskLedger", () => {
 				);
 			}
 		}
+		for (const maxLeverage of [0, 1.5, 126, Number.NaN])
+			expect(() => new RiskLedger({ ...base, risk: { ...base.risk, maxLeverage } }, store)).toThrow(/maxLeverage/);
+		for (const maxOpenNotional of [499, Number.POSITIVE_INFINITY, Number.NaN])
+			expect(() => new RiskLedger({ ...base, risk: { ...base.risk, maxOpenNotional } }, store)).toThrow(
+				/maxOpenNotional must be finite and at least maxOrderNotional/,
+			);
+		expect(
+			() => new RiskLedger({ ...base, risk: { ...base.risk, maxLeverage: 125, maxOpenNotional: 500 } }, store),
+		).not.toThrow();
 	});
 
 	it("fails closed when the state store has no atomic transaction", () => {
@@ -199,6 +212,40 @@ describe("RiskLedger", () => {
 		const reservation = risk.reserve("BTC/USDT", 100);
 		reservation.commit();
 		expect(() => risk.reconcileReservation(reservation.id, "release")).toThrow(RiskReservationStateError);
+	});
+
+	it("grows an execution-linked claim only within the order and daily limits", () => {
+		const { risk, state } = ledger("paper", 300);
+		const first = risk.reserve("BTC/USDT", 400, { executionId: "exec-1" });
+		risk.growReservation(first.id, 450, "exec-1");
+		expect(risk.usage()).toMatchObject({ used: 300, reserved: 450 });
+		expect(state().paper.reservations?.[first.id]?.notional).toBe(450);
+		// A claim never shrinks before settlement.
+		risk.growReservation(first.id, 420, "exec-1");
+		expect(risk.usage().reserved).toBe(450);
+		expect(() => risk.growReservation(first.id, 501, "exec-1")).toThrow(/exceeds maxOrderNotional 500/);
+		const second = risk.reserve("ETH/USDT", 200, { executionId: "exec-2" });
+		// The daily check excludes the grown claim itself: 300 used + 200 other + 500 = 1000.
+		risk.growReservation(first.id, 500, "exec-1");
+		expect(() => risk.growReservation(second.id, 201, "exec-2")).toThrow(/maxDailyNotional 1000/);
+		expect(() => risk.growReservation(first.id, 480, "exec-2")).toThrow(RiskReservationStateError);
+		expect(() => risk.growReservation("missing", 480, "exec-1")).toThrow(RiskReservationStateError);
+		expect(risk.usage()).toMatchObject({ used: 300, reserved: 700 });
+	});
+
+	it("refuses to grow a claim while another execution is unresolved", () => {
+		const { risk, edit } = ledger();
+		const reservation = risk.reserve("BTC/USDT", 100, { executionId: "exec-1" });
+		edit((current) => {
+			current.live.executionBlocks = { "exec-2": true };
+		});
+		expect(() => risk.growReservation(reservation.id, 150, "exec-1")).toThrow(/blocked by unresolved executions/);
+		edit((current) => {
+			current.live.executionBlocks = {};
+			current.paper.executionBlocks = { "exec-1": true };
+		});
+		risk.growReservation(reservation.id, 150, "exec-1");
+		expect(risk.usage().reserved).toBe(150);
 	});
 
 	it("marks a commit persistence failure as an unknown submission and keeps the claim", () => {

@@ -2,6 +2,7 @@ import ccxt from "ccxt";
 import { describe, expect, it } from "vitest";
 import { CcxtExchangeClient } from "./ccxt-client.ts";
 import type { MarketType } from "./client-types.ts";
+import { isSubmissionStatusUnknownError, SubmissionRejectedError } from "./types.ts";
 
 interface RawOrder {
 	id: string;
@@ -1753,8 +1754,9 @@ describe("Binance futures adapter", () => {
 		await expect(client.placeOrder({ symbol, side: "buy", type: "market", amount: 20 })).rejects.toThrow(
 			/Contract amount 2 is below minimum 3/,
 		);
-		await expect(client.placeOrder({ symbol, side: "buy", type: "market", amount: 50 })).rejects.toThrow(
-			/Contract amount 5 exceeds maximum 4/,
+		// Local validation never reached the exchange, so the engine may release the claim.
+		await expect(client.placeOrder({ symbol, side: "buy", type: "market", amount: 50 })).rejects.toBeInstanceOf(
+			SubmissionRejectedError,
 		);
 		expect(stub.createOrderCalls).toHaveLength(0);
 	});
@@ -2155,6 +2157,34 @@ describe("Binance futures adapter", () => {
 		});
 
 		expect(stub.createOrderCalls[0]).toMatchObject({ amount: 2, params: { positionSide: "LONG", reduceOnly: true } });
+	});
+
+	it("classifies a leverage setup failure before the order request as a definite rejection", async () => {
+		const stub = new StubExchange();
+		stub.setLeverage = async () => {
+			throw new ccxt.RequestTimeout("leverage endpoint timeout");
+		};
+		const client = newClient("binance", stub, "usdm-futures", { leverage: 3 });
+
+		const failure = await client
+			.placeOrder({ symbol, side: "buy", type: "market", amount: 1 })
+			.catch((error: unknown) => error);
+		expect(failure).toBeInstanceOf(SubmissionRejectedError);
+		expect((failure as Error).message).toMatch(/leverage endpoint timeout/);
+		expect(stub.createOrderCalls).toHaveLength(0);
+	});
+
+	it("keeps a timeout after the order request unknown", async () => {
+		const stub = new StubExchange();
+		stub.createOrderError = new ccxt.RequestTimeout("order endpoint timeout");
+		const client = newClient("binance", stub, "usdm-futures");
+
+		const failure = await client
+			.placeOrder({ symbol, side: "buy", type: "market", amount: 1 })
+			.catch((error: unknown) => error);
+		expect(failure).not.toBeInstanceOf(SubmissionRejectedError);
+		expect(isSubmissionStatusUnknownError(failure)).toBe(true);
+		expect(stub.createOrderCalls).toHaveLength(1);
 	});
 
 	it("configures position mode, margin mode, and leverage before the first order only", async () => {

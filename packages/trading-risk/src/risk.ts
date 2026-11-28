@@ -14,6 +14,10 @@ export interface RiskLimits {
 	maxOrderNotional: number;
 	maxDailyNotional: number;
 	allowedSymbols: string[];
+	/** Ceiling for futures leverage changes and for opening orders at the effective leverage. */
+	maxLeverage?: number;
+	/** Ceiling for gross open exposure (positions plus pending entries) after an opening order. */
+	maxOpenNotional?: number;
 	account?: AccountRiskLimits;
 }
 
@@ -492,6 +496,19 @@ function validateConfig(config: RiskConfig): RiskConfig {
 	if (maxDailyNotional < maxOrderNotional) {
 		throw new Error("risk.maxDailyNotional must be at least maxOrderNotional");
 	}
+	const { maxLeverage, maxOpenNotional } = config.risk;
+	if (
+		maxLeverage !== undefined &&
+		(typeof maxLeverage !== "number" || !Number.isInteger(maxLeverage) || maxLeverage < 1 || maxLeverage > 125)
+	) {
+		throw new Error("risk.maxLeverage must be an integer from 1 to 125");
+	}
+	if (
+		maxOpenNotional !== undefined &&
+		(typeof maxOpenNotional !== "number" || !Number.isFinite(maxOpenNotional) || maxOpenNotional < maxOrderNotional)
+	) {
+		throw new Error("risk.maxOpenNotional must be finite and at least maxOrderNotional");
+	}
 	if (
 		!Array.isArray(config.risk.allowedSymbols) ||
 		config.risk.allowedSymbols.some((symbol) => typeof symbol !== "string")
@@ -683,6 +700,45 @@ export class RiskLedger {
 			}
 			delete reservations[id];
 			appendTradingAuditEvent(state, { kind: "risk-reconcile", mode: found.mode, action: outcome, executionId });
+		});
+	}
+
+	/**
+	 * Raise an execution-linked claim in place, re-running the limits a new
+	 * reservation faces. The daily limit excludes this claim's current notional.
+	 * Lower notionals are ignored: a claim only shrinks when it is settled.
+	 */
+	growReservation(id: string, notional: number, executionId: string): void {
+		if (typeof id !== "string" || id.length === 0) throw stateError("reservation id must be a non-empty string", id);
+		const { mode, risk, quoteCurrency } = this.config;
+		this.transact((state) => {
+			this.refreshDraft(state, mode);
+			const usage = state[mode];
+			const claim = usage.reservations?.[id];
+			if (claim === undefined) throw stateError("reservation does not exist or has already been settled", id);
+			if (claim.executionId !== executionId) throw stateError("reservation belongs to another execution", id);
+			if (notional <= claim.notional) return;
+			const inputError = this.validateOrder(claim.symbol, notional, true);
+			if (inputError) throw new Error(`Risk limit: ${inputError}`);
+			if (
+				[state.paper, state.live].some((entry) =>
+					Object.keys(entry.executionBlocks ?? {}).some((blocked) => blocked !== executionId),
+				)
+			)
+				throw new Error("New exposure is blocked by unresolved executions; use /recovery");
+			const others = subtraction(usage.reservedDailyNotional ?? 0, claim.notional, "reserved daily notional", id);
+			const total = addition(
+				addition(usage.usedDailyNotional, others, "risk daily usage"),
+				notional,
+				"risk daily usage",
+			);
+			if (total > risk.maxDailyNotional) {
+				throw new Error(
+					`Risk limit: ${dailyNotionalExceededMessage({ ...usage, reservedDailyNotional: others }, mode, quoteCurrency, risk.maxDailyNotional)}`,
+				);
+			}
+			claim.notional = notional;
+			usage.reservedDailyNotional = addition(others, notional, "reserved daily notional", id);
 		});
 	}
 
