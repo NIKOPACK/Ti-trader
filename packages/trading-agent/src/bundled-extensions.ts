@@ -1,15 +1,17 @@
 import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { join } from "node:path";
+import { PACKAGE_DIR } from "./config.ts";
 
-const HERE = dirname(fileURLToPath(import.meta.url));
+/** Source runs (tsx, vitest) load extensions/<name>/ even when a stale dist/ exists. */
+const RUNNING_FROM_SOURCE = import.meta.url.endsWith(".ts");
 const DEFAULT_ZHIHU_ACCESS_SECRET_PATH = join(homedir(), ".ti-trader", "agent", "zhihu-access-secret");
 
 function resolveBundledExtension(extensionName: string): string {
-	const distDir = join(HERE, extensionName);
-	if (existsSync(join(distDir, "index.js"))) return distDir;
-	const sourceDir = join(HERE, "..", "..", "..", "extensions", extensionName);
+	// Built code runs from dist/ or dist/bundle/; both ship extensions in dist/<name>/.
+	const distDir = join(PACKAGE_DIR, "dist", extensionName);
+	if (!RUNNING_FROM_SOURCE && existsSync(join(distDir, "index.js"))) return distDir;
+	const sourceDir = join(PACKAGE_DIR, "..", "..", "extensions", extensionName);
 	if (existsSync(join(sourceDir, "index.ts"))) return sourceDir;
 	throw new Error(
 		`Bundled ${extensionName} extension is missing. Rebuild ti-trader or pass --extension ./extensions/${extensionName}`,

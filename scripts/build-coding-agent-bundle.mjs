@@ -15,15 +15,18 @@ const bundleDir = join(codingAgentDistDir, "bundle");
 const banner = {
 	js: 'import { createRequire as __piCreateRequire } from "node:module"; const require = __piCreateRequire(import.meta.url);',
 };
-const allowedExternalPackages = new Set([
-	"@silvia-odwyer/photon-node",
-	"jiti",
+// Loaded inside try/catch when installed. External even when a workspace
+// dependency installs them, so native-addon loaders are never inlined.
+const optionalExternalPackages = [
 	// Optional native accelerators. Their callers fall back to JavaScript when absent.
 	"bufferutil",
 	"utf-8-validate",
 	// Optional debug output coloring.
 	"supports-color",
-]);
+	// Optional Negotiate proxy authentication.
+	"kerberos",
+];
+const allowedExternalPackages = new Set(["@silvia-odwyer/photon-node", "jiti", ...optionalExternalPackages]);
 
 const lazyJitiPlugin = {
 	name: "lazy-jiti-transform",
@@ -55,7 +58,7 @@ function commonBuildOptions() {
 		banner,
 		bundle: true,
 		define: { PI_BUNDLED_NODE: "true" },
-		external: ["@silvia-odwyer/photon-node"],
+		external: ["@silvia-odwyer/photon-node", ...optionalExternalPackages],
 		format: "esm",
 		legalComments: "none",
 		logLevel: "warning",

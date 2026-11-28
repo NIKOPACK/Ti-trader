@@ -1,6 +1,7 @@
-import { mkdirSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import {
 	errorMessage,
 	readJsonFile as readPersistedJson,
@@ -9,6 +10,24 @@ import {
 } from "@nikopack/ti-trading-engine";
 
 export const APP_NAME = "ti";
+
+/**
+ * ti-trader's package directory. Code runs from src/ (tsx), dist/ (tsc output)
+ * or dist/bundle/ (the published bundle), so package files are found by walking
+ * up to ti-trader's package.json rather than through a fixed relative path.
+ */
+function findPackageDir(): string {
+	for (let dir = dirname(fileURLToPath(import.meta.url)); ; dir = dirname(dir)) {
+		const manifest = join(dir, "package.json");
+		if (existsSync(manifest)) {
+			const pkg: unknown = JSON.parse(readFileSync(manifest, "utf8"));
+			if (typeof pkg === "object" && pkg !== null && "name" in pkg && pkg.name === "ti-trader") return dir;
+		}
+		if (dirname(dir) === dir) throw new Error(`Cannot locate the ti-trader package from ${import.meta.url}`);
+	}
+}
+
+export const PACKAGE_DIR = findPackageDir();
 /** Ti owns a separate home from pi so both applications can be installed together. */
 export const CONFIG_DIR_NAME = ".ti-trader";
 export interface TradingStoragePaths {

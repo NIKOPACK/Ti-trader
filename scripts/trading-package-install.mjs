@@ -379,7 +379,13 @@ function main(args) {
 			installed.versions.agent === versions.agent &&
 			installed.engineRiskDependency === versions.risk &&
 			installed.agentEngineDependency === versions.engine;
-		const cli = run(process.execPath, [join(installed.paths.agent, "dist/cli.js"), "--version"], {
+		// ti-trader bundles the repository's pi fork; an installed upstream pi package means npm code was resolved instead.
+		const publishedPiInstalled = [installDir, installed.paths.agent].some((dir) =>
+			existsSync(join(dir, "node_modules", "@earendil-works")),
+		);
+		const cliEntry = readPackage(installed.paths.agent).bin?.ti;
+		if (!text(cliEntry)) throw new Error("installed ti-trader does not declare a ti bin entry");
+		const cli = run(process.execPath, [join(installed.paths.agent, cliEntry), "--version"], {
 			cwd: installDir,
 			env: { ...env, TI_DATA_DIR: dataDir },
 			timeout: 30_000,
@@ -390,7 +396,7 @@ function main(args) {
 		const homeLeak = first.homeLeak === true || second.homeLeak === true || existsSync(join(env.HOME, ".ti-trader"));
 		const observation = {
 			versions,
-			cleanInstall: !linkedToRepo && exactDependencies,
+			cleanInstall: !linkedToRepo && exactDependencies && !publishedPiInstalled,
 			cliVersion: parseCliVersion(cli.stdout),
 			isolatedDataDir: first.paperExists === true && first.stateExists === true && second.stateExists === true && !homeLeak,
 			homeLeak,

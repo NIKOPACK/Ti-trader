@@ -103,7 +103,7 @@ ti --autonomous status      # 显式启用的 Paper 自主运行时（需独立�
 | **[@nikopack/ti-trading-risk](https://www.npmjs.com/package/@nikopack/ti-trading-risk)** | 名义上限与持久化占用 |
 | **[@nikopack/ti-triggers](https://www.npmjs.com/package/@nikopack/ti-triggers)** | 确定性条件求值 |
 
-上游 Pi 仍是私有 workspace 依赖。不要从本仓库发布 `@earendil-works/*`。
+`ti-trader` 把本仓库的 Pi fork 打包进 `dist/bundle/`，不从 npm 安装 `@earendil-works/*`。fork 各包仍是私有 workspace 包。不要从本仓库发布 `@earendil-works/*`。
 
 ## 开发
 
@@ -111,8 +111,7 @@ ti --autonomous status      # 显式启用的 Paper 自主运行时（需独立�
 
 ```bash
 npm install --ignore-scripts
-npm --prefix packages/coding-agent run build:unbundled
-npm run build:trading
+npm run build:trading   # 先构建 Pi fork，再构建交易包和 ti 打包产物
 npm run check
 ./test.sh
 ```

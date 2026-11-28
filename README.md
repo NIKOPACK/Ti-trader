@@ -103,7 +103,7 @@ Public npm:
 | **[@nikopack/ti-trading-risk](https://www.npmjs.com/package/@nikopack/ti-trading-risk)** | Notional caps and durable reservations |
 | **[@nikopack/ti-triggers](https://www.npmjs.com/package/@nikopack/ti-triggers)** | Deterministic trigger evaluation |
 
-Upstream Pi stays a private workspace dependency. Do not publish `@earendil-works/*` from this repository.
+`ti-trader` bundles this repository's Pi fork into `dist/bundle/`; it does not install `@earendil-works/*` from npm. The fork packages stay private workspace packages. Do not publish `@earendil-works/*` from this repository.
 
 ## Development
 
@@ -111,8 +111,7 @@ See [CONTRIBUTING.md](CONTRIBUTING.md). Changes that weaken paper-first defaults
 
 ```bash
 npm install --ignore-scripts
-npm --prefix packages/coding-agent run build:unbundled
-npm run build:trading
+npm run build:trading   # builds the Pi fork, then the trading packages and the ti bundle
 npm run check
 ./test.sh
 ```

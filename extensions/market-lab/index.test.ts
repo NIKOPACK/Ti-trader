@@ -1,24 +1,24 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import marketLabExtension from "./index.ts";
+import { MARKET_LAB_MARKET_VIEW_KEY } from "./market-view.ts";
 
-const getTrading = vi.fn();
-vi.mock("ti-trader", () => ({ getTrading }));
+const holders = globalThis as Record<PropertyKey, unknown>;
 
-const { default: marketLabExtension } = await import("./index.ts");
-
-function fakeTrading() {
-	return {
+/** Stand-in for the read-only market view bridge that Ti installs at startup. */
+function fakeMarketView() {
+	const source = {
+		exchange: "test-exchange",
 		mode: "paper" as const,
-		tradingEngine: { id: "test-exchange" },
-		marketData: {
-			getTicker: vi.fn(async () => ({ symbol: "BTC/USDT", last: 100, timestamp: Date.now() })),
-			getKlines: vi.fn(async () => [
-				{ timestamp: 1, open: 98, high: 102, low: 97, close: 100, volume: 10 },
-				{ timestamp: 2, open: 100, high: 104, low: 99, close: 103, volume: 12 },
-			]),
-			getPositions: vi.fn(async () => []),
-			getOpenOrders: vi.fn(async () => []),
-		},
+		getTicker: vi.fn(async () => ({ symbol: "BTC/USDT", last: 100, timestamp: Date.now() })),
+		getKlines: vi.fn(async () => [
+			{ timestamp: 1, open: 98, high: 102, low: 97, close: 100, volume: 10 },
+			{ timestamp: 2, open: 100, high: 104, low: 99, close: 103, volume: 12 },
+		]),
+		getPositions: vi.fn(async () => []),
+		getOpenOrders: vi.fn(async () => []),
 	};
+	holders[MARKET_LAB_MARKET_VIEW_KEY] = () => source;
+	return source;
 }
 
 type RegisteredTool = {
@@ -49,12 +49,12 @@ function register() {
 }
 
 describe("show_market_view", () => {
-	beforeEach(() => {
-		getTrading.mockReset();
+	afterEach(() => {
+		delete holders[MARKET_LAB_MARKET_VIEW_KEY];
 	});
 
-	it("reads a fake trading provider and appends a snapshot entry", async () => {
-		getTrading.mockReturnValue(fakeTrading());
+	it("reads the session market view bridge and appends a snapshot entry", async () => {
+		fakeMarketView();
 		const { tool, appendEntry } = register();
 		const result = await tool.execute(
 			"call-1",
@@ -82,8 +82,7 @@ describe("show_market_view", () => {
 	});
 
 	it("rejects an invalid long invalidation before any market read", async () => {
-		const trading = fakeTrading();
-		getTrading.mockReturnValue(trading);
+		const source = fakeMarketView();
 		const { tool, appendEntry } = register();
 		await expect(
 			tool.execute(
@@ -99,7 +98,7 @@ describe("show_market_view", () => {
 				{ mode: "tui" } as never,
 			),
 		).rejects.toThrow("wrong side");
-		expect(trading.marketData.getTicker).not.toHaveBeenCalled();
+		expect(source.getTicker).not.toHaveBeenCalled();
 		expect(appendEntry).not.toHaveBeenCalled();
 	});
 
@@ -110,5 +109,14 @@ describe("show_market_view", () => {
 				mode: "print",
 			} as never),
 		).rejects.toThrow("requires Ti TUI mode");
+	});
+
+	it("refuses to read market data without a running Ti session", async () => {
+		const { tool } = register();
+		await expect(
+			tool.execute("call-4", { symbol: "BTC/USDT", bias: "neutral" }, undefined, undefined, {
+				mode: "tui",
+			} as never),
+		).rejects.toThrow("requires a running Ti trading session");
 	});
 });

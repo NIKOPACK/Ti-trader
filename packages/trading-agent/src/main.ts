@@ -1,11 +1,11 @@
 import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
 import {
 	type CreateAgentSessionRuntimeFactory,
 	createAgentSessionFromServices,
 	createAgentSessionRuntime,
 	createAgentSessionServices,
+	ENV_AGENT_DIR,
 	hasTrustRequiringProjectResources,
 	InteractiveMode,
 	initTheme,
@@ -23,7 +23,7 @@ import {
 	resolveOptionalBundledExtensionPaths,
 } from "./bundled-extensions.ts";
 import { createTradingExtension } from "./commands.ts";
-import { AGENT_DIR, APP_NAME, CONFIG_DIR_NAME, ensureAgentDir } from "./config.ts";
+import { AGENT_DIR, APP_NAME, CONFIG_DIR_NAME, ensureAgentDir, PACKAGE_DIR } from "./config.ts";
 import { getTrading, initTrading } from "./context.ts";
 import { createDecisionEvidenceExtension } from "./decisions/extension.ts";
 import { createOperationalHealthExtension } from "./health.ts";
@@ -44,7 +44,7 @@ import { createTriggerMonitorExtension } from "./trigger-monitor.ts";
 import { TradingHeader } from "./tui.ts";
 
 function readPackageVersion(): string {
-	const pkgPath = fileURLToPath(new URL("../package.json", import.meta.url));
+	const pkgPath = join(PACKAGE_DIR, "package.json");
 	const pkg: unknown = JSON.parse(readFileSync(pkgPath, "utf8"));
 	if (
 		typeof pkg !== "object" ||
@@ -59,7 +59,7 @@ function readPackageVersion(): string {
 }
 
 const VERSION = readPackageVersion();
-const CHANGELOG_PATH = fileURLToPath(new URL("../CHANGELOG.md", import.meta.url));
+const CHANGELOG_PATH = join(PACKAGE_DIR, "CHANGELOG.md");
 
 const TI_ATTRIBUTION = {
 	userAgent: `ti/${VERSION}`,
@@ -96,6 +96,8 @@ export async function main(argv: string[]): Promise<void> {
 		console.log(`ti ${VERSION}`);
 		return;
 	}
+	// pi components without an explicit agentDir (keybindings, migrations) must follow Ti's data directory.
+	process.env[ENV_AGENT_DIR] = AGENT_DIR;
 	if (parsed.autonomous) {
 		await autonomousCommand(parsed.autonomous);
 		return;

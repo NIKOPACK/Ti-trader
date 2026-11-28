@@ -84,7 +84,15 @@ export type IsolatedChildResult = {
 type Termination = "abort" | "timeout" | "output" | "protocol" | "budget";
 
 export function resolveCodingAgentCli(): string {
-	const packageEntry = fileURLToPath(import.meta.resolve("@earendil-works/pi-coding-agent"));
+	// Published ti-trader ships its pi fork as dist/bundle/pi-cli.js beside the packaged extensions.
+	const bundled = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "bundle", "pi-cli.js");
+	if (existsSync(bundled)) return bundled;
+	let packageEntry: string;
+	try {
+		packageEntry = fileURLToPath(import.meta.resolve("@earendil-works/pi-coding-agent"));
+	} catch {
+		throw new Error("Unable to locate the pi coding-agent CLI");
+	}
 	const packageEntryDirectory = path.dirname(packageEntry);
 	const packageRoot = path.resolve(packageEntryDirectory, "..");
 	const candidates = [
@@ -158,7 +166,10 @@ export function childEnvironment(): NodeJS.ProcessEnv {
 		if (process.env[name] !== undefined) env[name] = process.env[name];
 	}
 	const dataRoot = process.env.TI_DATA_DIR?.trim() || path.join(homedir(), ".ti-trader");
-	env.PI_CODING_AGENT_DIR = process.env.PI_CODING_AGENT_DIR ?? path.join(dataRoot, "agent");
+	// The CLI bundled in ti-trader reads TI_CODING_AGENT_DIR; a workspace pi CLI reads PI_CODING_AGENT_DIR.
+	const agentDir = process.env.TI_CODING_AGENT_DIR ?? process.env.PI_CODING_AGENT_DIR ?? path.join(dataRoot, "agent");
+	env.TI_CODING_AGENT_DIR = agentDir;
+	env.PI_CODING_AGENT_DIR = agentDir;
 	return env;
 }
 

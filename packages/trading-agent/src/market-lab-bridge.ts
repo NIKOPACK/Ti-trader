@@ -3,6 +3,26 @@ import { getTrading } from "./context.ts";
 
 /** Must match `MARKET_LAB_CANDLE_PROVIDER_KEY` in extensions/market-lab/index.ts. */
 const MARKET_LAB_CANDLE_PROVIDER_KEY = Symbol.for("ti.marketLab.candleProvider");
+/** Must match `MARKET_LAB_MARKET_VIEW_KEY` in extensions/market-lab/market-view.ts. */
+const MARKET_LAB_MARKET_VIEW_KEY = Symbol.for("ti.marketLab.marketView");
+
+/**
+ * Read-only market data bound to the current runtime. Extensions are loaded
+ * as separate module graphs, so they reach the session through this global
+ * instead of importing ti-trader.
+ */
+function marketViewSource() {
+	const trading = getTrading();
+	const { marketData } = trading;
+	return {
+		exchange: trading.tradingEngine.id,
+		mode: trading.mode,
+		getTicker: (symbol: string) => marketData.getTicker(symbol),
+		getKlines: (symbol: string, timeframe: string, limit: number) => marketData.getKlines(symbol, timeframe, limit),
+		getPositions: () => marketData.getPositions(),
+		getOpenOrders: (symbol?: string) => marketData.getOpenOrders(symbol),
+	};
+}
 
 type SessionCandle = {
 	timestamp: number;
@@ -20,11 +40,13 @@ type SessionCandle = {
 export function installMarketLabSessionBridge(): void {
 	const holders = globalThis as Record<PropertyKey, unknown>;
 	holders[MARKET_LAB_CANDLE_PROVIDER_KEY] = fetchSessionCandles;
+	holders[MARKET_LAB_MARKET_VIEW_KEY] = marketViewSource;
 }
 
 export function uninstallMarketLabSessionBridge(): void {
 	const holders = globalThis as Record<PropertyKey, unknown>;
 	delete holders[MARKET_LAB_CANDLE_PROVIDER_KEY];
+	delete holders[MARKET_LAB_MARKET_VIEW_KEY];
 }
 
 async function fetchSessionCandles(params: {

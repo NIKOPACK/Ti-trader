@@ -76,14 +76,15 @@ Unreleased 源码中，`subagent` 支持筛选、技术、事件、衍生品、�
 
 ```bash
 npm install --ignore-scripts
-cd packages/coding-agent && npm run build:unbundled && cd ../..
 npm run build:trading
-node packages/trading-agent/dist/cli.js
-node packages/trading-agent/dist/cli.js -p "分析 BTC 1h 走势并说明是否适合开多"
-node packages/trading-agent/dist/cli.js --mode live --exchange binance
+node packages/trading-agent/dist/bundle/cli.js
+node packages/trading-agent/dist/bundle/cli.js -p "分析 BTC 1h 走势并说明是否适合开多"
+node packages/trading-agent/dist/bundle/cli.js --mode live --exchange binance
 ```
 
-根 `npm run build` 里 coding-agent 的 esbuild 打包在本机有已知的 `<runtime>` external 报错（上游问题）。`build:unbundled` 即本包所需。
+`build:trading` 先构建本仓库的 pi fork（`packages/tui`、`ai`、`agent`、`coding-agent` 等），再由 `scripts/build-trading-agent-bundle.mjs` 用 esbuild 把它打进 `dist/bundle/`。发布的 `ti-trader` 运行的就是这份 fork，不从 npm 安装 `@earendil-works/*`；npm 上的 0.84.3 缺少 Ti 依赖的交互模式选项和加固。
+
+`dist/*.d.ts` 仍引用 pi 的扩展 API 类型（如 `ExtensionAPI`），运行时不需要它们。要对 `ti-trader` 的库 API 做类型检查，需自行安装 `@earendil-works/pi-coding-agent` 与 `typebox` 作为开发依赖。
 
 ## 配置
 
@@ -112,6 +113,8 @@ node packages/trading-agent/dist/cli.js --mode live --exchange binance
 	}
 }
 ```
+
+`risk` 还接受两个可选上限：`maxOpenNotional`（总持仓敞口上限：持仓加未成交开仓单加本单，按报价币计；实盘无人值守必须设置）和 `maxLeverage`（模型可设置的杠杆上限，默认等于 `leverage`）。`maxDailyNotional` 只限制成交额，不限制跨日累积的敞口。
 
 实盘 API key：`/exchange-login okx` 交互录入，或编辑 `~/.ti-trader/agent/keys.json`（权限 600）。API key 只应授予必要的交易权限，不要授予提现权限；不要将 key、token 或账户敏感信息提交到仓库或贴入 issue。
 

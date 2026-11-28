@@ -22,7 +22,7 @@ Ti 是一个 **AI 驱动的加密货币现货与 Binance USDⓈ-M 合约交易 a
 │                        Ti (本包)                          │
 │  交易工具 · 交易命令 · 运行时装配 · 交易提示词              │
 ├─────────────────────────────────────────────────────────┤
-│         @earendil-works/pi-coding-agent（库引用）          │
+│     pi-coding-agent fork（打包进 ti-trader/dist/bundle）   │
 │  AgentSession SDK · InteractiveMode TUI · 会话/设置/认证   │
 ├─────────────────────────────────────────────────────────┤
 │  pi-agent-core（agent 运行时）· pi-ai（多模型统一 API）     │
@@ -32,7 +32,7 @@ Ti 是一个 **AI 驱动的加密货币现货与 Binance USDⓈ-M 合约交易 a
 └─────────────────────────────────────────────────────────┘
 ```
 
-关键设计决策：**以库方式复用 pi-coding-agent，不 vendor 源码**。上游更新只需升级依赖版本并重构建。编码功能的"删除"是会话装配期的运行时裁剪（`noTools: "builtin"` + 自定义提示词 + 自定义工具集），不改动上游一行代码。
+关键设计决策：**复用仓库内的 pi fork，并在发布时打包**。`packages/coding-agent` 等是基于 0.84.3、带 Ti 所需交互模式选项与加固的 fork；`scripts/build-trading-agent-bundle.mjs` 用 esbuild 把 fork 打进 `ti-trader/dist/bundle/`，发布包不从 npm 解析 `@earendil-works/*`。fork 读取运行包的 `piConfig`（`name: "ti"`、`configDir: ".ti-trader"`），因此数据目录与环境变量是 `~/.ti-trader` 和 `TI_CODING_AGENT_DIR`，不会写 `~/.pi`。编码功能的"删除"仍是会话装配期的运行时裁剪（`noTools: "builtin"` + 自定义提示词 + 自定义工具集）。
 
 源码边界：`packages/trading-agent` 负责运行时装配、配置与持久化、agent 工具、命令、监控、自主 Paper 运行时和提示词；`packages/trading-engine` 负责规范化合约、ccxt/paper 适配器、venue profile、订单规划、保护、执行日志、账户硬风控和 `TradingEngine`。agent 通过 `marketData` 读取数据，通过 `tradingEngine` 进行规划、风控、确认和提交。
 
@@ -259,11 +259,16 @@ packages/trading-engine/src/
 "risk": {
   "maxOrderNotional": 500,    // 单笔名义上限（quote）
   "maxDailyNotional": 2000,   // 累计名义上限（quote）：live 按日、paper 累计制
-  "allowedSymbols": []        // 交易对白名单，空 = 不限
+  "allowedSymbols": [],       // 交易对白名单，空 = 不限
+  "maxOpenNotional": 5000,    // 可选：总持仓敞口上限（持仓 + 未成交开仓单 + 本单）；实盘无人值守必填
+  "maxLeverage": 5            // 可选：杠杆上限；不填时等于配置的 leverage
 }
 ```
 
 可选 `risk.account` 为账户级硬风控；自主 Paper 必需，见 §13.11。
+
+- `maxDailyNotional` 限制的是成交流量，live 每日清零，不限制跨日累积的持仓。`maxOpenNotional` 才限制总敞口：开仓单在下单前和确认后都要按当前持仓（`quoteValue`）与可能增加敞口的未成交单重新计算，估值缺失一律拒绝；减仓、平仓与撤单不受限。实盘 `unattended` 必须先设置它，引擎也会拒绝未设置时的无人值守实盘开仓。
+- `maxLeverage` 是模型调用 `set_leverage` 与期货开仓时的有效杠杆上限，默认等于 `leverage`，即模型不能把杠杆调到运营者配置之上；两者都在 `/settings` 风险菜单编辑。
 
 - 任一规则违反 → 下单工具直接抛错（`Risk limit: ...`）。
 - **额度计数持久化**在 `trading-state.json`（UTC 日期 + 已用额度 + 未结算 reservations），重启进程不会重置风控账本。in-flight reservation 必须 round-trip，不能在类型层丢掉。
@@ -362,12 +367,11 @@ ti [options] [message...]
 
 ## 11. 构建与验证
 
-发布时先发布 `@nikopack/ti-trading-engine`，再更新其 exact dependency 并发布 `ti-trader`；真实 npm 发布需要 maintainer authority。
+发布顺序为 risk → engine → triggers → `ti-trader`，每一步更新下游的 exact dependency；真实 npm 发布需要 maintainer authority。
 
 ```bash
 npm install --ignore-scripts
-cd packages/coding-agent && npm run build:unbundled && cd ../..
-npm run build:trading          # 先构建 tui、triggers 与 trading-risk，再构建 trading-engine，最后构建 trading-agent
+npm run build:trading          # 先构建 pi fork，再构建 triggers、trading-risk、trading-engine，最后构建并打包 trading-agent
 npm --prefix packages/trading-agent run smoke   # 运行时检查 + 模拟盘 E2E
 ```
 
@@ -376,7 +380,7 @@ npm --prefix packages/trading-agent run smoke   # 运行时检查 + 模拟盘 E2
 - `scripts/runtime-check.mjs`（无头）：验证装配正确性——工具表精确匹配（无编码工具泄漏）、交易提示词生效、交易命令注册、风控拦截/放行逻辑、默认 paper。
 - `scripts/paper-smoke.mjs`（E2E）：真实行情下完整走一遍 Paper spot 买入→持仓 PnL→限价单挂/撤→卖出→热门市场，并校验费用核算；Paper futures 同样模拟限价和条件单，但不接受 OCO。
 
-**已知上游问题**：根构建链中 coding-agent 的 esbuild 打包步骤在本机报 `<runtime>` external 错误（上游环境问题，与二开无关）；`build:unbundled` 产物即本包全部所需。
+`trading-agent` 的构建最后一步是 `build:bundle`：入口 `cli`、`index`、自主模型 `worker` 与供 subagent 子进程使用的 `pi-cli` 平铺输出到 `dist/bundle/`，fork 的主题、图片与导出模板复制到 `dist/`。脚本拒绝未声明的运行时外部依赖，也拒绝打进 npm 上的 `@earendil-works/*` 代码。
 
 ## 12. 产品化完成项
 

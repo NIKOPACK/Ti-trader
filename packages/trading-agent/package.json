@@ -4,17 +4,18 @@
 	"description": "Ti \u2014 AI trading agent CLI with native buy/sell tools, trading commands, and paper or live crypto trading",
 	"type": "module",
 	"piConfig": {
+		"name": "ti",
 		"configDir": ".ti-trader"
 	},
 	"bin": {
-		"ti": "dist/cli.js"
+		"ti": "dist/bundle/cli.js"
 	},
-	"main": "./dist/index.js",
+	"main": "./dist/bundle/index.js",
 	"types": "./dist/index.d.ts",
 	"exports": {
 		".": {
 			"types": "./dist/index.d.ts",
-			"import": "./dist/index.js"
+			"import": "./dist/bundle/index.js"
 		}
 	},
 	"pi": {
@@ -36,13 +37,14 @@
 	],
 	"scripts": {
 		"clean": "shx rm -rf dist",
-		"build": "npm run clean && tsgo -p tsconfig.build.json && npm run build:web-search-extension && npm run build:market-lab-extension && npm run build:market-research-extension && npm run build:zhihu-research-extension && npm run build:subagent-extension && npm run build:freqtrade-extension && shx chmod +x dist/cli.js",
+		"build": "npm run clean && tsgo -p tsconfig.build.json && npm run build:web-search-extension && npm run build:market-lab-extension && npm run build:market-research-extension && npm run build:zhihu-research-extension && npm run build:subagent-extension && npm run build:freqtrade-extension && npm run build:bundle",
 		"build:web-search-extension": "tsgo -p ../../extensions/web-search/tsconfig.json && node ../../scripts/package-trading-extension.mjs web-search",
 		"build:market-lab-extension": "tsgo -p ../../extensions/market-lab/tsconfig.json && node ../../scripts/package-trading-extension.mjs market-lab",
 		"build:market-research-extension": "tsgo -p ../../extensions/market-research/tsconfig.json && node ../../scripts/package-trading-extension.mjs market-research",
 		"build:zhihu-research-extension": "tsgo -p ../../extensions/zhihu-research/tsconfig.json && node ../../scripts/package-trading-extension.mjs zhihu-research",
 		"build:subagent-extension": "tsgo -p ../../extensions/subagent/tsconfig.json && node ../../scripts/package-trading-extension.mjs subagent",
 		"build:freqtrade-extension": "tsgo -p ../../extensions/freqtrade/tsconfig.json && node ../../scripts/package-trading-extension.mjs freqtrade",
+		"build:bundle": "node ../../scripts/build-trading-agent-bundle.mjs",
 		"test": "vitest --run src test",
 		"smoke": "node scripts/smoke.mjs",
 		"prepublishOnly": "npm run build"
@@ -50,14 +52,19 @@
 	"dependencies": {
 		"@nikopack/ti-trading-engine": "0.4.1",
 		"@nikopack/ti-triggers": "0.1.1",
-		"@earendil-works/pi-coding-agent": "0.84.3",
-		"@earendil-works/pi-tui": "0.84.3",
-		"typebox": "1.3.7",
+		"@silvia-odwyer/photon-node": "0.3.4",
+		"jiti": "2.7.0",
 		"undici": "8.9.0"
 	},
+	"optionalDependencies": {
+		"@mariozechner/clipboard": "0.3.9"
+	},
 	"devDependencies": {
+		"@earendil-works/pi-coding-agent": "0.84.3",
+		"@earendil-works/pi-tui": "0.84.3",
 		"@types/node": "22.19.19",
 		"shx": "0.4.0",
+		"typebox": "1.3.7",
 		"typescript": "5.9.3",
 		"vitest": "5.0.0"
 	},

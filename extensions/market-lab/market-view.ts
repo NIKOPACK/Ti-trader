@@ -1,6 +1,6 @@
 import type { ExtensionAPI, ExtensionCommandContext, Theme } from "@earendil-works/pi-coding-agent";
 import type { Component } from "@earendil-works/pi-tui";
-import { getTrading } from "ti-trader";
+import type { Kline, Order, Position, Ticker } from "@nikopack/ti-trading-engine";
 import { type Static, Type } from "typebox";
 import { MarketChartComponent } from "./chart-component.ts";
 import {
@@ -10,6 +10,25 @@ import {
 	renderMarketChart,
 	type ScenarioLevel,
 } from "./renderer.ts";
+
+/** Must match `MARKET_LAB_MARKET_VIEW_KEY` in packages/trading-agent/src/market-lab-bridge.ts. */
+export const MARKET_LAB_MARKET_VIEW_KEY = Symbol.for("ti.marketLab.marketView");
+
+/** Read-only market data from the running Ti session; it exposes no order or account methods. */
+export interface MarketViewSource {
+	exchange: string;
+	mode: "paper" | "live";
+	getTicker(symbol: string): Promise<Ticker>;
+	getKlines(symbol: string, timeframe: string, limit: number): Promise<Kline[]>;
+	getPositions(): Promise<Position[]>;
+	getOpenOrders(symbol?: string): Promise<Order[]>;
+}
+
+function marketViewSource(): MarketViewSource {
+	const provider = (globalThis as Record<PropertyKey, unknown>)[MARKET_LAB_MARKET_VIEW_KEY];
+	if (typeof provider !== "function") throw new Error("Market view requires a running Ti trading session");
+	return (provider as () => MarketViewSource)();
+}
 
 const MAX_CANDLES = 120;
 const TIMEFRAMES = new Set(["1m", "3m", "5m", "15m", "30m", "1h", "2h", "4h", "6h", "12h", "1d", "1w"]);
@@ -94,15 +113,15 @@ function jsonResult(data: unknown) {
 async function loadSnapshot(params: ViewParams, signal: AbortSignal | undefined): Promise<MarketViewData> {
 	if (signal?.aborted) throw new Error("Market snapshot request was cancelled");
 	validateScenario(params);
-	const trading = getTrading();
+	const trading = marketViewSource();
 	const tf = timeframe(params);
 	const symbol = params.symbol.trim().toUpperCase();
 	if (!symbol) throw new Error("symbol must not be empty");
 	const [ticker, candles, positions, orders] = await Promise.all([
-		trading.marketData.getTicker(symbol),
-		trading.marketData.getKlines(symbol, tf, MAX_CANDLES),
-		trading.marketData.getPositions(),
-		trading.marketData.getOpenOrders(symbol),
+		trading.getTicker(symbol),
+		trading.getKlines(symbol, tf, MAX_CANDLES),
+		trading.getPositions(),
+		trading.getOpenOrders(symbol),
 	]);
 	if (ticker.last === undefined || !Number.isFinite(ticker.last) || ticker.last <= 0)
 		throw new Error(`No valid last price for ${symbol}`);
@@ -124,7 +143,7 @@ async function loadSnapshot(params: ViewParams, signal: AbortSignal | undefined)
 		symbol,
 		timeframe: tf,
 		bias: params.bias,
-		exchange: trading.tradingEngine.id,
+		exchange: trading.exchange,
 		mode: trading.mode,
 		ticker,
 		candles,

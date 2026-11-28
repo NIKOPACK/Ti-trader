@@ -700,9 +700,18 @@ describe("isolated persistent child process", () => {
 	it("reuses only the model/auth directory from Ti configuration", () => {
 		vi.stubEnv("TI_DATA_DIR", fixture.directory);
 		vi.stubEnv("PI_CODING_AGENT_DIR", undefined);
+		vi.stubEnv("TI_CODING_AGENT_DIR", undefined);
 		vi.stubEnv("TI_TEST_API_KEY", "fixture-secret");
 		const env = childEnvironment();
 		expect(env.PI_CODING_AGENT_DIR).toBe(join(fixture.directory, "agent"));
+		expect(env.TI_CODING_AGENT_DIR).toBe(join(fixture.directory, "agent"));
+		vi.stubEnv("PI_CODING_AGENT_DIR", join(fixture.directory, "pi-home"));
+		vi.stubEnv("TI_CODING_AGENT_DIR", join(fixture.directory, "ti-agent"));
+		// The running Ti agent directory wins over a pi directory inherited from the shell.
+		expect(childEnvironment()).toMatchObject({
+			PI_CODING_AGENT_DIR: join(fixture.directory, "ti-agent"),
+			TI_CODING_AGENT_DIR: join(fixture.directory, "ti-agent"),
+		});
 		expect(env.TI_TEST_API_KEY).toBeUndefined();
 		expect(env.TI_DATA_DIR).toBeUndefined();
 	});

@@ -6,6 +6,7 @@ export { createProjectTrustContext } from "./cli/project-trust.ts";
 // Config paths
 export {
 	CONFIG_DIR_NAME,
+	ENV_AGENT_DIR,
 	getAgentDir,
 	getDocsPath,
 	getExamplesPath,

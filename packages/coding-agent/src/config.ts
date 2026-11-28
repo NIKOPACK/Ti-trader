@@ -23,6 +23,17 @@ export const isBunBinary =
 /** Detect if Bun is the runtime (compiled binary or bun run) */
 export const isBunRuntime = !!process.versions.bun;
 
+declare const PI_BUNDLED_NODE: boolean;
+const isBundledNode = typeof PI_BUNDLED_NODE !== "undefined" && PI_BUNDLED_NODE;
+
+/**
+ * Asset root for Node runs: src/ under tsx, otherwise dist/. A bundled Node build
+ * always uses dist/, because the package that bundles it may also contain src/.
+ */
+function assetRootName(packageDir: string): "src" | "dist" {
+	return !isBundledNode && existsSync(join(packageDir, "src")) ? "src" : "dist";
+}
+
 // =============================================================================
 // Install Method Detection
 // =============================================================================
@@ -408,7 +419,7 @@ export function getThemesDir(): string {
 	}
 	// Theme is in modes/interactive/theme/ relative to src/ or dist/
 	const packageDir = getPackageDir();
-	const srcOrDist = existsSync(join(packageDir, "src")) ? "src" : "dist";
+	const srcOrDist = assetRootName(packageDir);
 	return join(packageDir, srcOrDist, "modes", "interactive", "theme");
 }
 
@@ -423,7 +434,7 @@ export function getExportTemplateDir(): string {
 		return join(getPackageDir(), "export-html");
 	}
 	const packageDir = getPackageDir();
-	const srcOrDist = existsSync(join(packageDir, "src")) ? "src" : "dist";
+	const srcOrDist = assetRootName(packageDir);
 	return join(packageDir, srcOrDist, "core", "export-html");
 }
 
@@ -463,7 +474,7 @@ export function getInteractiveAssetsDir(): string {
 		return join(getPackageDir(), "assets");
 	}
 	const packageDir = getPackageDir();
-	const srcOrDist = existsSync(join(packageDir, "src")) ? "src" : "dist";
+	const srcOrDist = assetRootName(packageDir);
 	return join(packageDir, srcOrDist, "modes", "interactive", "assets");
 }
 
