@@ -602,12 +602,14 @@ describe("decision commands and lifecycle", () => {
 				name: tool.name,
 				description: tool.description,
 				parameters: tool.parameters,
+				exposure: "direct" as const,
 				sourceInfo: { path: "fixture", source: "fixture", scope: "project" as const, origin: "top-level" as const },
 			})),
 			{
 				name: "get_price",
 				description: "ticker",
 				parameters: { type: "object" },
+				exposure: "direct" as const,
 				sourceInfo: { path: "fixture", source: "fixture", scope: "project", origin: "top-level" },
 			},
 		];
@@ -760,12 +762,14 @@ describe("decision commands and lifecycle", () => {
 				name: "get_price",
 				description: "ticker",
 				parameters: { type: "object" },
+				exposure: "direct" as const,
 				sourceInfo: { path: "fixture", source: "fixture", scope: "project", origin: "top-level" },
 			},
 			{
 				name: "buy",
 				description: "mutating",
 				parameters: { type: "object" },
+				exposure: "direct" as const,
 				sourceInfo: { path: "fixture", source: "fixture", scope: "project", origin: "top-level" },
 			},
 		];

@@ -40,7 +40,7 @@ describe("extension packaging", () => {
 		expect(manifest.ti).toEqual(manifest.pi);
 		expect(manifest.pi?.skills).toBeUndefined();
 		expect(manifest.ti?.skills).toBeUndefined();
-		expect(manifest.dependencies).toMatchObject({ undici: "8.9.0" });
+		expect(manifest.dependencies).toMatchObject({ undici: "8.12.4" });
 	});
 
 	it.each(extensionNames)("keeps the %s source package on one TypeScript entry", (name) => {

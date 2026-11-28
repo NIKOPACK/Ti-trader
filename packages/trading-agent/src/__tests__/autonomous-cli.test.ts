@@ -89,7 +89,8 @@ describe("headless CLI and worker process boundaries", () => {
 				timeout: 10000,
 			}),
 		).rejects.toThrow("Live autonomous mode is unavailable");
-	});
+		// Two source-mode CLI processes, each allowed 10s.
+	}, 20000);
 	it("fails fast on missing or incomplete setup without forking a daemon", async () => {
 		const agentDir = join(directory, "agent");
 		const run = () =>

@@ -1,4 +1,4 @@
-import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
+import type { ExtensionToolContext } from "@earendil-works/pi-coding-agent";
 import type {
 	Balance,
 	ContractStats,
@@ -246,7 +246,7 @@ function createRuntime(
 const context = {
 	hasUI: false,
 	ui: { confirm: vi.fn(), notify: vi.fn() },
-} as unknown as ExtensionContext;
+} as unknown as ExtensionToolContext;
 
 /** The serialized text payload of a jsonResult tool response. */
 function serializedText(result: { content: Array<{ type: string; text?: string }> }): string {
@@ -1243,7 +1243,7 @@ describe("trading order tools", () => {
 			return false;
 		});
 		const notify = vi.fn();
-		const liveContext = { hasUI: true, ui: { confirm, notify } } as unknown as ExtensionContext;
+		const liveContext = { hasUI: true, ui: { confirm, notify } } as unknown as ExtensionToolContext;
 		const tool = createBuyTool(() => runtime);
 
 		const result = await tool.execute(
@@ -1283,7 +1283,7 @@ describe("trading order tools", () => {
 			],
 		});
 		const confirm = vi.fn(async () => true);
-		const liveContext = { hasUI: true, ui: { confirm, notify: vi.fn() } } as unknown as ExtensionContext;
+		const liveContext = { hasUI: true, ui: { confirm, notify: vi.fn() } } as unknown as ExtensionToolContext;
 
 		const orderResult = await createCancelOrderTool(() => runtime).execute(
 			"live-cancel",
@@ -1314,7 +1314,7 @@ describe("trading order tools", () => {
 		});
 		const confirm = vi.fn(async () => false);
 		const notify = vi.fn();
-		const liveContext = { hasUI: true, ui: { confirm, notify } } as unknown as ExtensionContext;
+		const liveContext = { hasUI: true, ui: { confirm, notify } } as unknown as ExtensionToolContext;
 
 		const orderResult = await createCancelOrderTool(() => runtime).execute(
 			"live-cancel-reject",
@@ -1369,7 +1369,7 @@ describe("trading order tools", () => {
 		const confirm = vi.fn(async () => {
 			throw new Error("paper cancellation should not prompt");
 		});
-		const paperContext = { hasUI: false, ui: { confirm, notify: vi.fn() } } as unknown as ExtensionContext;
+		const paperContext = { hasUI: false, ui: { confirm, notify: vi.fn() } } as unknown as ExtensionToolContext;
 
 		await createCancelOrderTool(() => runtime).execute(
 			"paper-cancel",
@@ -1406,7 +1406,7 @@ describe("trading order tools", () => {
 		const liveContext = {
 			hasUI: false,
 			ui: { confirm, notify: vi.fn() },
-		} as unknown as ExtensionContext;
+		} as unknown as ExtensionToolContext;
 		const tool = createBuyTool(() => runtime);
 
 		const result = await tool.execute(
@@ -1432,7 +1432,7 @@ describe("trading order tools", () => {
 		const liveContext = {
 			hasUI: true,
 			ui: { confirm, notify: vi.fn() },
-		} as unknown as ExtensionContext;
+		} as unknown as ExtensionToolContext;
 		const tool = createBuyTool(() => runtime);
 
 		const result = await tool.execute(

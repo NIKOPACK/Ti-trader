@@ -1,10 +1,11 @@
 import { describe, expect, it, vi } from "vitest";
 import { InMemoryCredentialStore } from "../src/auth/credential-store.ts";
-import type { ApiKeyAuth, CredentialStore, OAuthAuth, OAuthCredential, ProviderAuth } from "../src/auth/types.ts";
-import { calculateCost, createModels, createProvider, hasApi, ModelsError, type Provider } from "../src/models.ts";
+import type { ApiKeyAuth, CredentialStore, OAuthAuth, ProviderAuth } from "../src/auth/types.ts";
+import { calculateCost, createModels, createProvider, hasApi, type Provider } from "../src/models.ts";
 import { InMemoryModelsStore, type ModelsStore, type ModelsStoreEntry } from "../src/models-store.ts";
 import type { Api, AssistantMessage, Context, Model, SimpleStreamOptions, StreamOptions, Usage } from "../src/types.ts";
 import { AssistantMessageEventStream } from "../src/utils/event-stream.ts";
+import { ModelsError } from "../src/utils/models-error.ts";
 
 function testModel(provider: string, id: string): Model<Api> {
 	return {
@@ -159,6 +160,45 @@ describe("Models runtime", () => {
 		expect(long.cacheWrite).toBe(0.0000125);
 	});
 
+	it("prices image output tokens at the image rate and the rest of output at the output rate", () => {
+		const model = testModel("openrouter", "google/gemini-3-pro-image");
+		model.cost = { input: 2, output: 12, imageOutput: 120, cacheRead: 0.2, cacheWrite: 0.375 };
+		const createUsage = (imageOutput?: number): Usage => ({
+			input: 10,
+			output: 1370,
+			cacheRead: 0,
+			cacheWrite: 0,
+			reasoning: 250,
+			...(imageOutput === undefined ? {} : { imageOutput }),
+			totalTokens: 1380,
+			cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+		});
+
+		// 1120 image tokens at $120/M and 250 reasoning tokens at $12/M, as OpenRouter bills them.
+		expect(calculateCost(model, createUsage(1120)).total).toBeCloseTo(0.13742, 9);
+		// Without the provider's split, all output counts as image tokens.
+		expect(calculateCost(model, createUsage()).output).toBeCloseTo(0.1644, 9);
+		// A count above output cannot price more tokens than were produced.
+		expect(calculateCost(model, createUsage(5000)).output).toBeCloseTo(0.1644, 9);
+
+		const { imageOutput: _, ...withoutImageRate } = model.cost;
+		model.cost = withoutImageRate;
+		expect(calculateCost(model, createUsage(1120)).output).toBeCloseTo(0.01644, 9);
+	});
+
+	it("marks catalog-derived totals as not provider-reported", () => {
+		const usage: Usage = {
+			input: 1_000_000,
+			output: 0,
+			cacheRead: 0,
+			cacheWrite: 0,
+			totalTokens: 1_000_000,
+			cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 9, totalFromProvider: true },
+		};
+		calculateCost(testModel("openai", "gpt-5.6-sol"), usage);
+		expect(usage.cost.totalFromProvider).toBe(false);
+	});
+
 	it("registers, replaces, and deletes providers", () => {
 		const models = createModels();
 		models.setProvider(testProvider({ id: "p1" }));
@@ -196,6 +236,20 @@ describe("Models runtime", () => {
 			const _typed: Model<"test-api"> = found;
 			expect(_typed.id).toBe("m3");
 		}
+	});
+
+	it("keeps chat reads independent from the all-model catalog", async () => {
+		const provider = testProvider({ id: "chat-only" });
+		provider.getAllModels = () => {
+			throw new Error("all models unavailable");
+		};
+		const models = createModels();
+		models.setProvider(provider);
+
+		expect(models.getModels("chat-only").map((model) => model.id)).toEqual(["model-a"]);
+		expect(models.getModel("chat-only", "model-a")?.id).toBe("model-a");
+		expect((await models.getAvailable("chat-only")).map((model) => model.id)).toEqual(["model-a"]);
+		expect(models.getAllModels("chat-only")).toEqual([]);
 	});
 
 	it("swallows provider source failures for both all-provider and single-provider listing", () => {
@@ -393,6 +447,32 @@ describe("Models runtime", () => {
 		expect(offline.getModel("dynamic", "fetched")).toBeDefined();
 	});
 
+	// #12311: the merged catalog is built once per publish, not on every read.
+	it("merges fetched models over the baseline once per publish", async () => {
+		const baseline = [testModel("dynamic", "a"), testModel("dynamic", "b")];
+		const fetchedB = { ...testModel("dynamic", "b"), name: "fetched b" };
+		const fetchedC = testModel("dynamic", "c");
+		const provider = createProvider({
+			id: "dynamic",
+			auth: { apiKey: envKeyAuth("key") },
+			models: baseline,
+			fetchModels: async () => [fetchedC, fetchedB],
+			api: {
+				stream: () => new AssistantMessageEventStream(),
+				streamSimple: () => new AssistantMessageEventStream(),
+			},
+		});
+		const models = createModels();
+		models.setProvider(provider);
+		expect(provider.getModels()).toBe(provider.getModels());
+
+		expect((await models.refresh()).errors.size).toBe(0);
+
+		expect(provider.getModels()).toEqual([baseline[0], fetchedB, fetchedC]);
+		expect(provider.getModels()).toBe(provider.getModels());
+		expect(provider.getAllModels?.()).toBe(provider.getAllModels?.());
+	});
+
 	it("passes effective API-key credentials and refresh options while skipping unconfigured providers", async () => {
 		let effectiveCredential: unknown;
 		let forceRefresh: boolean | undefined;
@@ -423,6 +503,26 @@ describe("Models runtime", () => {
 		expect(effectiveCredential).toEqual({ type: "api_key", key: "ambient-key", env: undefined });
 		expect(forceRefresh).toBe(true);
 		expect(unconfiguredRefreshes).toBe(0);
+	});
+
+	it("passes the registered provider's base URL, including wrapper overrides, to refreshModels", async () => {
+		// A models.json baseUrl (e.g. a regional OpenRouter host) is applied by a wrapper around the
+		// built-in provider. The built-in refresh must still request that URL.
+		const baseUrls: (string | undefined)[] = [];
+		const inner: Provider = {
+			...testProvider({
+				id: "dynamic",
+				refreshModels: async (context) => {
+					baseUrls.push(context.baseUrl);
+				},
+			}),
+			baseUrl: "https://default.example.test/v1",
+		};
+		const models = createModels();
+		models.setProvider({ ...inner, baseUrl: "https://regional.example.test/v1" });
+
+		await models.refresh();
+		expect(baseUrls).toEqual(["https://regional.example.test/v1", "https://regional.example.test/v1"]);
 	});
 
 	it("refreshes expired OAuth before refreshing models", async () => {
@@ -457,6 +557,79 @@ describe("Models runtime", () => {
 		expect((await models.refresh()).errors.size).toBe(0);
 		expect(modelRefreshCredential).toMatchObject({ type: "oauth", access: "fresh", refresh: "rotated" });
 		expect(await credentials.read("oauth-dynamic")).toMatchObject({ access: "fresh", refresh: "rotated" });
+	});
+
+	it("refreshes catalogs that need only configured auth without refreshing OAuth", async () => {
+		const credentials = new InMemoryCredentialStore();
+		await credentials.modify("catalog-oauth", async () => ({
+			type: "oauth",
+			access: "expired",
+			refresh: "revoked",
+			expires: 0,
+		}));
+		const oauthRefresh = vi.fn(async (): Promise<never> => {
+			throw new Error("invalid_grant");
+		});
+		const networkCredentials: unknown[] = [];
+		let unconfiguredRefreshes = 0;
+		const models = createModels({ credentials });
+		models.setProvider({
+			...testProvider({
+				id: "catalog-oauth",
+				auth: { oauth: testOAuth({ refresh: oauthRefresh }) },
+				refreshModels: async (context) => {
+					if (context.allowNetwork) networkCredentials.push(context.credential);
+				},
+			}),
+			refreshModelsAuth: "configured",
+		});
+		models.setProvider({
+			...testProvider({
+				id: "catalog-unconfigured",
+				auth: { apiKey: envKeyAuth(undefined) },
+				refreshModels: async ({ allowNetwork }) => {
+					if (allowNetwork) unconfiguredRefreshes++;
+				},
+			}),
+			refreshModelsAuth: "configured",
+		});
+
+		expect((await models.refresh()).errors.size).toBe(0);
+		expect(oauthRefresh).not.toHaveBeenCalled();
+		expect(networkCredentials).toEqual([undefined]);
+		expect(unconfiguredRefreshes).toBe(0);
+		expect(await credentials.read("catalog-oauth")).toMatchObject({ access: "expired", refresh: "revoked" });
+	});
+
+	it("persists an OAuth refresh that started before the model refresh was cancelled", async () => {
+		const credentials = new InMemoryCredentialStore();
+		await credentials.modify("p1", async () => ({
+			type: "oauth",
+			access: "old",
+			refresh: "old-refresh",
+			expires: 0,
+		}));
+		const controller = new AbortController();
+		const models = createModels({ credentials });
+		models.setProvider(
+			testProvider({
+				id: "p1",
+				auth: {
+					oauth: testOAuth({
+						refresh: async (credential) => {
+							controller.abort();
+							return { ...credential, access: "new", refresh: "new-refresh", expires: Date.now() + 60_000 };
+						},
+					}),
+				},
+				refreshModels: async () => {},
+			}),
+		);
+
+		expect((await models.refresh({ signal: controller.signal })).aborted).toBe(true);
+		await vi.waitFor(async () => {
+			expect(await credentials.read("p1")).toMatchObject({ refresh: "new-refresh" });
+		});
 	});
 
 	it("always gives providers a concrete signal", async () => {
@@ -732,46 +905,36 @@ describe("Models runtime", () => {
 		expect(await credentials.read("p1")).toEqual({ type: "api_key", key: "first" });
 	});
 
-	it("passes cancellation to OAuth refresh and preserves the previous credential", async () => {
+	// Radius bug report 01a10855-43d8-7447-a710-2acf5ee0b2ee: refresh_token_invalidated after a cancelled refresh.
+	it("persists an OAuth refresh that started before the request was cancelled", async () => {
 		const credentials = new InMemoryCredentialStore();
-		const previous: OAuthCredential = { type: "oauth", access: "old", refresh: "old-refresh", expires: 0 };
-		await credentials.modify("p1", async () => previous);
-		let startRefresh: (() => void) | undefined;
-		let finishRefresh: ((credential: typeof previous) => void) | undefined;
-		const refreshStarted = new Promise<void>((resolve) => {
-			startRefresh = resolve;
-		});
-		const blockedRefresh = new Promise<typeof previous>((resolve) => {
-			finishRefresh = resolve;
-		});
-		let receivedSignal: AbortSignal | undefined;
+		await credentials.modify("p1", async () => ({
+			type: "oauth",
+			access: "old",
+			refresh: "old-refresh",
+			expires: 0,
+		}));
+		const controller = new AbortController();
 		const models = createModels({ credentials });
 		models.setProvider(
 			testProvider({
 				id: "p1",
 				auth: {
 					oauth: testOAuth({
-						refresh: async (_credential, signal) => {
-							receivedSignal = signal;
-							startRefresh?.();
-							return blockedRefresh;
+						refresh: async (credential) => {
+							// The provider has rotated old-refresh by the time the request is cancelled.
+							controller.abort();
+							return { ...credential, access: "new", refresh: "new-refresh", expires: Date.now() + 60_000 };
 						},
 					}),
 				},
 			}),
 		);
-		const controller = new AbortController();
-		const auth = models.getAuth("p1", { signal: controller.signal });
-		await refreshStarted;
-		controller.abort();
 
-		await expect(auth).rejects.toMatchObject({ name: "AbortError" });
-		expect(receivedSignal).toBeInstanceOf(AbortSignal);
-		expect(receivedSignal?.aborted).toBe(true);
-		expect(receivedSignal?.reason).toBe(controller.signal.reason);
-		finishRefresh?.({ ...previous, access: "new", expires: Date.now() + 60_000 });
-		await new Promise((resolve) => setTimeout(resolve, 0));
-		expect(await credentials.read("p1")).toEqual(previous);
+		await expect(models.getAuth("p1", { signal: controller.signal })).rejects.toMatchObject({ name: "AbortError" });
+		await vi.waitFor(async () => {
+			expect(await credentials.read("p1")).toMatchObject({ refresh: "new-refresh" });
+		});
 	});
 
 	it("resolves auth: stored credential owns the provider, ambient only when nothing stored", async () => {
@@ -1037,35 +1200,6 @@ describe("Models runtime", () => {
 		);
 	});
 
-	it("redacts provider credentials from wrapped error messages and causes", async () => {
-		const secret = "provider-cause-secret";
-		const failing: ApiKeyAuth = {
-			name: "Failing",
-			resolve: async () => {
-				throw Object.assign(new Error(`Authorization: Bearer ${secret}`), {
-					name: "AbortError",
-					code: "ABORT_ERR",
-					status: 401,
-				});
-			},
-		};
-		const models = createModels();
-		models.setProvider(testProvider({ id: "p1", auth: { apiKey: failing } }));
-
-		try {
-			await models.getAuth("p1");
-			expect.unreachable("Expected provider auth to fail");
-		} catch (error) {
-			expect(error).toBeInstanceOf(ModelsError);
-			const wrapped = error as ModelsError;
-			const cause = wrapped.cause as Error & { code: string; status: number };
-			expect(wrapped.message).not.toContain(secret);
-			expect(cause.message).not.toContain(secret);
-			expect(cause.stack).not.toContain(secret);
-			expect(cause).toMatchObject({ name: "AbortError", code: "ABORT_ERR", status: 401 });
-		}
-	});
-
 	it("wraps api-key auth failures in ModelsError", async () => {
 		const failing: ApiKeyAuth = {
 			name: "Failing",
@@ -1184,5 +1318,34 @@ describe("Models runtime", () => {
 		expect(events).toEqual(["start", "done"]);
 		const message = await stream.result();
 		expect(message.stopReason).toBe("stop");
+	});
+
+	it("redacts provider credentials from wrapped error messages and causes", async () => {
+		const secret = "provider-cause-secret";
+		const failing: ApiKeyAuth = {
+			name: "Failing",
+			resolve: async () => {
+				throw Object.assign(new Error(`Authorization: Bearer ${secret}`), {
+					name: "AbortError",
+					code: "ABORT_ERR",
+					status: 401,
+				});
+			},
+		};
+		const models = createModels();
+		models.setProvider(testProvider({ id: "p1", auth: { apiKey: failing } }));
+
+		try {
+			await models.getAuth("p1");
+			expect.unreachable("Expected provider auth to fail");
+		} catch (error) {
+			expect(error).toBeInstanceOf(ModelsError);
+			const wrapped = error as ModelsError;
+			const cause = wrapped.cause as Error & { code: string; status: number };
+			expect(wrapped.message).not.toContain(secret);
+			expect(cause.message).not.toContain(secret);
+			expect(cause.stack).not.toContain(secret);
+			expect(cause).toMatchObject({ name: "AbortError", code: "ABORT_ERR", status: 401 });
+		}
 	});
 });

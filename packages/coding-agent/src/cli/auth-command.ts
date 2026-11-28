@@ -40,11 +40,37 @@ export function isAuthCommandHelp(args: string[]): boolean {
 
 export function printAuthCommandHelp(): void {
 	console.log(`Usage:
+  pi auth login <provider> [--api-key] [--no-browser]
+  pi auth logout <provider>
   pi auth print-api-key [--provider <provider>] [--model <model>] [--raw | --output-file <path>]
   pi auth print-bearer-token [--provider <provider>] [--model <model>] [--min-expiry <duration>] [--raw | --output-file <path>]
   pi auth check [--provider <provider>] [--model <model>] [--json] [--credentials] [--no-refresh] [--raw | --output-file <path>]
 
-Auth commands require at least one of --provider or --model. Checks refresh expired OAuth credentials by default; --no-refresh prevents this. Credential output to a terminal requires --raw; --output-file creates a new mode-600 file.`);
+Log in to and out of model providers, export their credentials for external clients, or check that they are ready.
+Credentials are stored in ~/.pi/agent/auth.json.
+
+Commands:
+  login <provider>        Sign in with an account in the browser, or save an API key, then exit
+  logout <provider>       Remove the stored credentials; environment variables and models.json stay
+  print-api-key           Export the resolved API key
+  print-bearer-token      Export a resolved OAuth bearer token (refreshes if expired)
+  check                   Print ready, not_ready, or invalid; exit with 0, 1, or 2
+
+Options for print-api-key, print-bearer-token, and check (at least one is required):
+  --provider <provider>   Resolve credentials for a provider
+  --model <model>         Resolve credentials from a model
+
+Options for login:
+  --api-key               Save an API key instead of signing in with an account
+  --no-browser            Do not open a browser; use another sign-in method, e.g. device code
+
+Other options:
+  --min-expiry <duration> Minimum remaining token lifetime for print-bearer-token, e.g. 30m or 1h
+  --json                  Print the check result as JSON
+  --credentials           Emit the credential from check, or include it in JSON output
+  --no-refresh            Do not refresh expired OAuth credentials during check
+  --raw                   Allow credential output to a terminal
+  --output-file <path>    Write the credential to a new mode-600 file instead of stdout`);
 }
 
 export function parseAuthCommand(args: string[]): AuthCommand | undefined {
@@ -60,7 +86,7 @@ export function parseAuthCommand(args: string[]): AuthCommand | undefined {
 					: undefined;
 	if (!kind) {
 		throw new AuthCommandError(
-			`Unknown auth command "${args[1] ?? ""}". Use "${APP_NAME} auth print-api-key", "${APP_NAME} auth print-bearer-token", or "${APP_NAME} auth check".`,
+			`Unknown auth command "${args[1] ?? ""}". Use "${APP_NAME} auth login", "${APP_NAME} auth logout", "${APP_NAME} auth print-api-key", "${APP_NAME} auth print-bearer-token", or "${APP_NAME} auth check".`,
 		);
 	}
 

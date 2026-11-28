@@ -1,12 +1,11 @@
 import { join } from "node:path";
 import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
-import type { Model } from "@earendil-works/pi-ai";
+import type { ClientIdentity, Model } from "@earendil-works/pi-ai";
 import { getAgentDir } from "../config.ts";
 import { resolvePath } from "../utils/paths.ts";
 import type { SessionStartEvent, ToolDefinition } from "./extensions/index.ts";
 import type { CreateModelRuntimeOptions } from "./model-runtime.ts";
 import { ModelRuntime } from "./model-runtime.ts";
-import type { ProviderAttribution } from "./provider-attribution.ts";
 import {
 	DefaultResourceLoader,
 	type DefaultResourceLoaderOptions,
@@ -49,7 +48,10 @@ export interface CreateAgentSessionServicesOptions {
 	modelRuntime?: ModelRuntime;
 	modelRuntimeOptions?: Pick<CreateModelRuntimeOptions, "enableModelNetwork">;
 	modelRuntimeSignal?: AbortSignal;
-	providerAttribution?: ProviderAttribution;
+	/** How provider requests identify the app. Default: pi's identity. */
+	clientIdentity?: ClientIdentity;
+	/** Name OAuth logins introduce the app with: OpenAI's agent name hint, Codex originator and xAI referrer. */
+	loginAgentName?: string;
 	extensionFlagValues?: Map<string, boolean | string>;
 	resourceLoaderOptions?: AgentSessionResourceLoaderOptions;
 	resourceLoaderReloadOptions?: ResourceLoaderReloadOptions;
@@ -72,7 +74,8 @@ export interface CreateAgentSessionFromServicesOptions {
 	excludeTools?: CreateAgentSessionOptions["excludeTools"];
 	noTools?: CreateAgentSessionOptions["noTools"];
 	customTools?: ToolDefinition[];
-	providerAttribution?: ProviderAttribution;
+	/** Overrides the services' client identity for this session. */
+	clientIdentity?: ClientIdentity;
 }
 
 /**
@@ -87,7 +90,8 @@ export interface AgentSessionServices {
 	modelRuntime: ModelRuntime;
 	settingsManager: SettingsManager;
 	resourceLoader: ResourceLoader;
-	providerAttribution?: ProviderAttribution;
+	clientIdentity?: ClientIdentity;
+	loginAgentName?: string;
 	diagnostics: AgentSessionRuntimeDiagnostic[];
 }
 
@@ -192,7 +196,25 @@ export async function createAgentSessionServices(
 		}
 	}
 	extensionsResult.runtime.pendingNativeProviderRegistrations = [];
+	for (const { definition, extensionPath } of extensionsResult.runtime.pendingVirtualModelRegistrations) {
+		try {
+			modelRuntime.registerVirtualModel(definition);
+		} catch (error) {
+			const message = error instanceof Error ? error.message : String(error);
+			diagnostics.push({
+				type: "error",
+				message: `Extension "${extensionPath}" error: ${message}`,
+			});
+		}
+	}
+	extensionsResult.runtime.pendingVirtualModelRegistrations = [];
 	await modelRuntime.refresh({ allowNetwork: false });
+	// A warning, like invalid settings: the runtime keeps working without the file's models, and an error would
+	// make the CLI exit.
+	const modelsJsonError = modelRuntime.getError();
+	if (modelsJsonError) {
+		diagnostics.push({ type: "warning", message: `models.json error: ${modelsJsonError}` });
+	}
 	diagnostics.push(...applyExtensionFlagValues(resourceLoader, options.extensionFlagValues));
 
 	return {
@@ -201,7 +223,8 @@ export async function createAgentSessionServices(
 		modelRuntime,
 		settingsManager,
 		resourceLoader,
-		providerAttribution: options.providerAttribution,
+		clientIdentity: options.clientIdentity,
+		loginAgentName: options.loginAgentName,
 		diagnostics,
 	};
 }
@@ -230,7 +253,7 @@ export async function createAgentSessionFromServices(
 		excludeTools: options.excludeTools,
 		noTools: options.noTools,
 		customTools: options.customTools,
-		providerAttribution: options.providerAttribution ?? options.services.providerAttribution,
+		clientIdentity: options.clientIdentity ?? options.services.clientIdentity,
 		sessionStartEvent: options.sessionStartEvent,
 	});
 }

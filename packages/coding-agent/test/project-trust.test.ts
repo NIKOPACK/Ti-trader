@@ -39,6 +39,7 @@ describe("createProjectTrustContext", () => {
 				{ label: "Trust", value: "Trust" },
 				{ label: "Do not trust", value: "Do not trust" },
 			],
+			undefined,
 			agentDir,
 		);
 		expect(startupUiMocks.showStartupSelector).toHaveBeenNthCalledWith(
@@ -49,8 +50,15 @@ describe("createProjectTrustContext", () => {
 				{ label: "Yes", value: true },
 				{ label: "No", value: false },
 			],
+			"permission",
 			agentDir,
 		);
-		expect(startupUiMocks.showStartupInput).toHaveBeenCalledWith(settingsManager, "Project name", "name", agentDir);
+		expect(startupUiMocks.showStartupInput).toHaveBeenCalledWith(
+			settingsManager,
+			"Project name",
+			"name",
+			undefined,
+			agentDir,
+		);
 	});
 });

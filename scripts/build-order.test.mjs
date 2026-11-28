@@ -28,14 +28,21 @@ test("root builds triggers before trading-agent", () => {
 test("root builds the pi fork before bundling it into trading-agent", () => {
 	assert.equal(tradingAgentPackage.bin.ti, "dist/bundle/cli.js");
 
+	// Each pi package builds after the workspace packages it imports types from.
+	const forkPackages = ["telemetry", "schema", "tui", "codemode", "mcp", "ai", "agent", "coding-agent"];
 	for (const scriptName of ["build", "build:trading"]) {
 		const script = rootPackage.scripts[scriptName];
 		const tradingAgentIndex = packageBuildIndex(script, "trading-agent");
-		for (const forkPackage of ["tui", "telemetry", "ai", "agent", "protocol", "client", "coding-agent"]) {
+		let previousIndex = -1;
+		for (const forkPackage of forkPackages) {
 			const forkIndex =
-				forkPackage === "tui" ? script.indexOf("cd packages/tui && npm run build") : packageBuildIndex(script, forkPackage);
+				forkPackage === forkPackages[0]
+					? script.indexOf(`cd packages/${forkPackage} && npm run build`)
+					: packageBuildIndex(script, forkPackage);
 			assert.notEqual(forkIndex, -1, `${scriptName} must build ${forkPackage}`);
+			assert.ok(forkIndex > previousIndex, `${scriptName} must build ${forkPackage} after its dependencies`);
 			assert.ok(forkIndex < tradingAgentIndex, `${scriptName} must build ${forkPackage} before trading-agent`);
+			previousIndex = forkIndex;
 		}
 	}
 });

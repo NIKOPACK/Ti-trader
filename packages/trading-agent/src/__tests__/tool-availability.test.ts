@@ -1,4 +1,4 @@
-import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
+import type { ExtensionToolContext } from "@earendil-works/pi-coding-agent";
 import type {
 	Balance,
 	ContractStats,
@@ -34,7 +34,7 @@ const REGISTERED_TOOL_NAMES = NATIVE_TRADING_TOOL_NAMES;
 const context = {
 	hasUI: false,
 	ui: { confirm: vi.fn(), notify: vi.fn() },
-} as unknown as ExtensionContext;
+} as unknown as ExtensionToolContext;
 
 /**
  * Deterministic in-memory trading runtime. No process singleton is involved:

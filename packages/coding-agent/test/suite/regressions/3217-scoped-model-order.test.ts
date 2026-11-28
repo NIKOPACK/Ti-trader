@@ -75,7 +75,6 @@ describe("issue #3217 scoped model ordering", () => {
 		const modelOne = harness.getModel("faux-1")!;
 		const modelTwo = harness.getModel("faux-2")!;
 		const modelThree = harness.getModel("faux-3")!;
-		vi.spyOn(harness.session.modelRuntime, "isModelNetworkEnabled").mockReturnValue(false);
 		const selector = new ModelSelectorComponent(
 			createFakeTui(),
 			modelOne,
@@ -88,15 +87,15 @@ describe("issue #3217 scoped model ordering", () => {
 		await vi.waitFor(() => {
 			const rendered = stripAnsi(selector.render(120).join("\n"));
 			expect(rendered).toContain(`[${modelOne.provider}]`);
-			expect(rendered).toContain("Using cached model catalogs.");
+			expect(rendered).toContain("Model catalogs refreshed.");
 		});
 
 		const renderedLines = stripAnsi(selector.render(120).join("\n"))
 			.split("\n")
 			.filter((line) => line.includes(`[${modelOne.provider}]`));
 		const orderedIds = renderedLines.slice(0, 3).map((line) => {
-			const [modelId] = line.trim().replace(/^→\s*/, "").split(" [");
-			return modelId?.trim() ?? "";
+			const [modelId] = line.trim().replace(/^→\s*/, "").replace(/^✓\s*/, "").split(" ");
+			return modelId ?? "";
 		});
 
 		expect(orderedIds).toEqual([modelTwo.id, modelOne.id, modelThree.id]);

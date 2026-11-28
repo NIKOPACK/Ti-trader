@@ -1,5 +1,5 @@
 import { closeSync, existsSync, openSync, renameSync, rmSync, unlinkSync } from "node:fs";
-import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
+import type { ExtensionToolContext } from "@earendil-works/pi-coding-agent";
 import {
 	type ExchangeClient,
 	isProtection,
@@ -436,7 +436,9 @@ describe("risk accounting", () => {
 			},
 		);
 		const tool = createGetRiskStatusTool(() => runtime);
-		const result = await tool.execute("risk-status", {}, undefined, undefined, { hasUI: false } as ExtensionContext);
+		const result = await tool.execute("risk-status", {}, undefined, undefined, {
+			hasUI: false,
+		} as ExtensionToolContext);
 		expect(result.details).toMatchObject({
 			usage: { used: 100 },
 		});

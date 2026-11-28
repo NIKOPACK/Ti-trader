@@ -21,7 +21,6 @@ import type { ReadableStream as NodeReadableStream } from "node:stream/web";
 import { getBinDir } from "../config.ts";
 import { fetchWithRetry } from "./management-http.ts";
 
-const TOOLS_DIR = getBinDir();
 const DOWNLOAD_TIMEOUT_MS = 120_000;
 const MANAGED_TOOL_MANIFEST_VERSION = 1;
 
@@ -162,7 +161,7 @@ export function getManagedToolInstallMetadata(tool: ToolName): ManagedToolInstal
 
 function getManagedToolPaths(tool: ToolName): { binaryPath: string; manifestPath: string } {
 	const config = TOOLS[tool];
-	const binaryPath = join(TOOLS_DIR, config.binaryName + (platform() === "win32" ? ".exe" : ""));
+	const binaryPath = join(getBinDir(), config.binaryName + (platform() === "win32" ? ".exe" : ""));
 	return { binaryPath, manifestPath: `${binaryPath}.manifest.json` };
 }
 
@@ -221,7 +220,8 @@ function commandExists(cmd: string): boolean {
 	}
 }
 
-// Get the path to a tool (system-wide or in our tools dir)
+// Get the path to a tool (system-wide or in our tools dir).
+// Reads the agent dir: do not call it while modules load, before main() has applied --agent-dir.
 export function getToolPath(tool: ToolName): string | null {
 	const config = TOOLS[tool];
 	if (!config) return null;
@@ -322,7 +322,7 @@ function extractTarGzArchive(archivePath: string, extractDir: string, assetName:
 }
 
 function getWindowsTarCommand(): string {
-	const systemRoot = process.env.SystemRoot ?? process.env.WINDIR;
+	const systemRoot = process.env.SystemRoot;
 	if (systemRoot) {
 		const systemTar = join(systemRoot, "System32", "tar.exe");
 		if (existsSync(systemTar)) {
@@ -378,8 +378,9 @@ async function downloadTool(tool: ToolName): Promise<string> {
 	const asset = config.assets[`${plat}/${architecture}`];
 	if (!asset) throw new Error(`Unsupported platform: ${plat}/${architecture}`);
 
-	mkdirSync(TOOLS_DIR, { recursive: true });
-	const installDir = mkdtempSync(join(TOOLS_DIR, `.install-${config.binaryName}-`));
+	const toolsDir = getBinDir();
+	mkdirSync(toolsDir, { recursive: true });
+	const installDir = mkdtempSync(join(toolsDir, `.install-${config.binaryName}-`));
 	const archivePath = join(installDir, asset.name);
 	const extractDir = join(installDir, "extract");
 	const binaryExt = plat === "win32" ? ".exe" : "";
@@ -466,6 +467,7 @@ export interface ToolStatus {
  * Ensure a tool is available, downloading if necessary.
  * Reports progress through `onStatus`; status messages are otherwise silent.
  * Returns the tool path, or undefined if unavailable.
+ * Reads the agent dir: do not call it while modules load, before main() has applied --agent-dir.
  */
 export async function ensureTool(tool: ToolName, onStatus?: (status: ToolStatus) => void): Promise<string | undefined> {
 	const existingPath = getToolPath(tool);
@@ -489,6 +491,15 @@ export async function ensureTool(tool: ToolName, onStatus?: (status: ToolStatus)
 		return undefined;
 	}
 
+	// Pinned, checksum-verified downloads exist only for the platforms in each tool's assets.
+	if (!config.assets[`${platform()}/${arch()}`]) {
+		onStatus?.({
+			type: "warning",
+			message: `${config.name} not found. Automatic download is not supported on ${platform()}/${arch()}. Install ${config.name} with your system package manager.`,
+		});
+		return undefined;
+	}
+
 	// Tool not found - download it
 	onStatus?.({ type: "info", message: `${config.name} not found. Downloading...` });
 
@@ -497,9 +508,21 @@ export async function ensureTool(tool: ToolName, onStatus?: (status: ToolStatus)
 		onStatus?.({ type: "info", message: `${config.name} installed to ${path}` });
 		return path;
 	} catch (e) {
+		// Include the error cause chain: fetch failures surface as a bare
+		// "fetch failed" TypeError with the actionable detail (DNS, TLS,
+		// timeout) hidden in the cause. Depth-capped to guard against
+		// circular cause chains.
+		const messages: string[] = [];
+		for (
+			let current: unknown = e, depth = 0;
+			current instanceof Error && depth < 5;
+			current = current.cause, depth++
+		) {
+			if (!messages.includes(current.message)) messages.push(current.message);
+		}
 		onStatus?.({
 			type: "warning",
-			message: `Failed to download ${config.name}: ${e instanceof Error ? e.message : e}`,
+			message: `Failed to download ${config.name}: ${messages.length > 0 ? messages.join(": ") : String(e)}`,
 		});
 		return undefined;
 	}

@@ -6,6 +6,7 @@ export interface PiManifest {
 	skills?: string[];
 	prompts?: string[];
 	themes?: string[];
+	changelogPath?: string;
 }
 
 export type ManifestFlavor = "pi" | "ti";
@@ -35,6 +36,13 @@ export function readPiManifest(packageJsonPath: string, flavor: ManifestFlavor =
 				manifest[field] = entries;
 			}
 		}
+
+		const primaryChangelogPath = primaryManifest?.changelogPath;
+		const changelogPath = typeof primaryChangelogPath === "string" ? primaryChangelogPath : piManifest?.changelogPath;
+		if (typeof changelogPath === "string") {
+			manifest.changelogPath = changelogPath;
+		}
+
 		return manifest;
 	} catch {
 		return null;

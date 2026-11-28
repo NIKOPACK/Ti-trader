@@ -1,4 +1,4 @@
-import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
+import type { ExtensionToolContext } from "@earendil-works/pi-coding-agent";
 import {
 	type ExchangeClient,
 	getTradingCapabilities,
@@ -15,7 +15,7 @@ import { DEFAULT_CONFIG, type TradingConfig } from "../state.ts";
 import { createGetTradingCapabilitiesTool } from "../tools/market.ts";
 import { createCheckOrderTool, createSellTool } from "../tools/orders.ts";
 
-const uiContext = { hasUI: false } as ExtensionContext;
+const uiContext = { hasUI: false } as ExtensionToolContext;
 
 function fixture(
 	options: {

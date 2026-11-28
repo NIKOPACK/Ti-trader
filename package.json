@@ -11,9 +11,9 @@
 	],
 	"scripts": {
 		"clean": "npm run clean --workspaces",
-		"build": "cd packages/tui && npm run build && cd ../telemetry && npm run build && cd ../ai && npm run build && cd ../agent && npm run build && cd ../protocol && npm run build && cd ../client && npm run build && cd ../coding-agent && npm run build && cd ../triggers && npm run build && cd ../trading-risk && npm run build && cd ../trading-engine && npm run build && cd ../trading-agent && npm run build",
-		"build:trading": "cd packages/tui && npm run build && cd ../telemetry && npm run build && cd ../ai && npm run build && cd ../agent && npm run build && cd ../protocol && npm run build && cd ../client && npm run build && cd ../coding-agent && npm run build:unbundled && cd ../triggers && npm run build && cd ../trading-risk && npm run build && cd ../trading-engine && npm run build && cd ../trading-agent && npm run build",
-		"build:offline": "cd packages/tui && npm run build && cd ../telemetry && npm run build && cd ../ai && npm run build:offline && cd ../agent && npm run build && cd ../protocol && npm run build && cd ../client && npm run build && cd ../coding-agent && npm run build",
+		"build": "cd packages/telemetry && npm run build && cd ../schema && npm run build && cd ../tui && npm run build && cd ../codemode && npm run build && cd ../mcp && npm run build && cd ../ai && npm run build && cd ../agent && npm run build && cd ../coding-agent && npm run build && cd ../triggers && npm run build && cd ../trading-risk && npm run build && cd ../trading-engine && npm run build && cd ../trading-agent && npm run build",
+		"build:trading": "cd packages/telemetry && npm run build && cd ../schema && npm run build && cd ../tui && npm run build && cd ../codemode && npm run build && cd ../mcp && npm run build && cd ../ai && npm run build && cd ../agent && npm run build && cd ../coding-agent && npm run build:unbundled && cd ../triggers && npm run build && cd ../trading-risk && npm run build && cd ../trading-engine && npm run build && cd ../trading-agent && npm run build",
+		"build:offline": "cd packages/telemetry && npm run build && cd ../schema && npm run build && cd ../tui && npm run build && cd ../codemode && npm run build && cd ../mcp && npm run build && cd ../ai && npm run build:offline && cd ../agent && npm run build && cd ../coding-agent && npm run build",
 		"check": "biome check --error-on-warnings . && npm run check:pinned-deps && npm run check:ts-imports && npm run check:shrinkwrap && tsgo --noEmit && npm run check:browser-smoke",
 		"format:fix": "biome check --write --error-on-warnings .",
 		"check:browser-smoke": "node scripts/check-browser-smoke.mjs",
@@ -21,9 +21,9 @@
 		"check:ts-imports": "node scripts/check-ts-relative-imports.mjs",
 		"check:shrinkwrap": "node scripts/generate-coding-agent-shrinkwrap.mjs --check && node --test scripts/generate-coding-agent-shrinkwrap.test.mjs",
 		"shrinkwrap:coding-agent": "node scripts/generate-coding-agent-shrinkwrap.mjs",
-		"generate:models": "npm --prefix packages/ai run generate-models && npm --prefix packages/ai run generate-image-models",
+		"generate:models": "npm --prefix packages/ai run generate-models",
 		"hydrate:model-data": "npm --prefix packages/ai run hydrate-model-data",
-		"hydrate:model-data:snapshot": "node packages/ai/scripts/generate-models.ts --snapshot",
+		"hydrate:model-data:snapshot": "node packages/ai/scripts/hydrate-model-data-snapshot.ts",
 		"check:model-data": "npm --prefix packages/ai run check:model-data",
 		"profile:tui": "node scripts/profile-coding-agent-node.mjs --mode tui",
 		"profile:rpc": "node scripts/profile-coding-agent-node.mjs --mode rpc",
@@ -50,7 +50,7 @@
 	},
 	"version": "0.0.3",
 	"overrides": {
-		"protobufjs": "7.6.5",
+		"protobufjs": "7.6.6",
 		"rimraf": "6.1.2",
 		"gaxios": {
 			"rimraf": "6.1.2"

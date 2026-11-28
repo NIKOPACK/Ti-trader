@@ -29,12 +29,13 @@ jobs:
         working-directory: packages/coding-agent/examples/extensions/with-deps
       - name: Build upstream runtime and trading packages
         run: |
-          npm --prefix packages/tui run build
           npm --prefix packages/telemetry run build
+          npm --prefix packages/schema run build
+          npm --prefix packages/tui run build
+          npm --prefix packages/codemode run build
+          npm --prefix packages/mcp run build
           npm --prefix packages/ai run build:offline
           npm --prefix packages/agent run build
-          npm --prefix packages/protocol run build
-          npm --prefix packages/client run build
           npm --prefix packages/coding-agent run build:unbundled
           npm --prefix packages/trading-risk run build
           npm --prefix packages/trading-engine run build

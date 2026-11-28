@@ -55,19 +55,21 @@ function loginXaiForTest(options: {
 	signal?: AbortSignal;
 	referrer?: string;
 }): Promise<OAuthCredential> {
-	return xaiOAuth.login({
-		signal: options.signal ?? neverAbortedSignal,
-		referrer: options.referrer,
-		prompt: () => {
-			throw new Error("Unexpected prompt");
+	return xaiOAuth.login(
+		{
+			signal: options.signal ?? neverAbortedSignal,
+			prompt: () => {
+				throw new Error("Unexpected prompt");
+			},
+			notify: (event) => {
+				if (event.type === "device_code") {
+					const { type: _, ...info } = event;
+					options.onDeviceCode(info);
+				}
+			},
 		},
-		notify: (event) => {
-			if (event.type === "device_code") {
-				const { type: _, ...info } = event;
-				options.onDeviceCode(info);
-			}
-		},
-	});
+		{ agentName: options.referrer },
+	);
 }
 
 function refreshXaiForTest(refreshToken: string): Promise<OAuthCredential> {

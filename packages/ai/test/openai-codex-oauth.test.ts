@@ -1,3 +1,4 @@
+import { createServer } from "node:http";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { openaiCodexOAuth } from "../src/auth/oauth/openai-codex.ts";
 
@@ -74,23 +75,25 @@ describe("OpenAI Codex OAuth", () => {
 		vi.useRealTimers();
 	});
 
-	it("uses the caller originator in the browser authorization URL", async () => {
+	it("uses the caller agent name as the browser authorization originator", async () => {
 		const controller = new AbortController();
 		let authorizationUrl: string | undefined;
 
-		const loginPromise = openaiCodexOAuth.login({
-			signal: controller.signal,
-			originator: "ti",
-			prompt: async (prompt) => {
-				if (prompt.type === "select") return "browser";
-				throw new Error("Login cancelled");
+		const loginPromise = openaiCodexOAuth.login(
+			{
+				signal: controller.signal,
+				prompt: async (prompt) => {
+					if (prompt.type === "select") return "browser";
+					throw new Error("Login cancelled");
+				},
+				notify: (event) => {
+					if (event.type !== "auth_url") return;
+					authorizationUrl = event.url;
+					controller.abort();
+				},
 			},
-			notify: (event) => {
-				if (event.type !== "auth_url") return;
-				authorizationUrl = event.url;
-				controller.abort();
-			},
-		});
+			{ agentName: "ti" },
+		);
 
 		await expect(loginPromise).rejects.toThrow("Login cancelled");
 		expect(authorizationUrl).toBeDefined();
@@ -517,5 +520,77 @@ describe("OpenAI Codex OAuth", () => {
 		for (const secret of secrets) expect((rejection as Error).message).not.toContain(secret);
 		expect((rejection as Error).message).toContain("[REDACTED]");
 		expect(consoleError).not.toHaveBeenCalled();
+	});
+
+	it("uses the app's agent name as the browser login originator", async () => {
+		vi.stubGlobal(
+			"fetch",
+			vi.fn(async () =>
+				jsonResponse({ access_token: createAccessToken("acct"), refresh_token: "refresh", expires_in: 3600 }),
+			),
+		);
+
+		let authUrl = "";
+		await openaiCodexOAuth.login(
+			{
+				signal: neverAbortedSignal,
+				notify: (event) => {
+					if (event.type === "auth_url") authUrl = event.url;
+				},
+				prompt: async (prompt) => {
+					if (prompt.type === "select") return "browser";
+					if (prompt.type !== "manual_code") throw new Error(`Unexpected prompt: ${prompt.type}`);
+					const state = new URL(authUrl).searchParams.get("state");
+					return `http://localhost:1455/auth/callback?code=pasted-code&state=${state}`;
+				},
+			},
+			{ agentName: "my-app" },
+		);
+
+		expect(new URL(authUrl).searchParams.get("originator")).toBe("my-app");
+	});
+
+	it("falls back to the pasted redirect URL when the fixed callback port is taken", async () => {
+		// Port 1455 is registered with OpenAI; the Codex CLI may hold it. Occupy it unless it already is.
+		const blocker = createServer();
+		await new Promise<void>((resolve) => {
+			blocker.once("error", () => resolve());
+			blocker.listen(1455, "127.0.0.1", () => resolve());
+		});
+		try {
+			let exchangeBody: URLSearchParams | undefined;
+			vi.stubGlobal(
+				"fetch",
+				vi.fn(async (input: unknown, init?: RequestInit) => {
+					expect(getUrl(input)).toBe("https://auth.openai.com/oauth/token");
+					exchangeBody = new URLSearchParams(String(init?.body));
+					return jsonResponse({
+						access_token: createAccessToken("acct"),
+						refresh_token: "refresh",
+						expires_in: 3600,
+					});
+				}),
+			);
+
+			let authUrl = "";
+			const credential = await openaiCodexOAuth.login({
+				signal: neverAbortedSignal,
+				notify: (event) => {
+					if (event.type === "auth_url") authUrl = event.url;
+				},
+				prompt: async (prompt) => {
+					if (prompt.type === "select") return "browser";
+					if (prompt.type !== "manual_code") throw new Error(`Unexpected prompt: ${prompt.type}`);
+					const state = new URL(authUrl).searchParams.get("state");
+					return `http://localhost:1455/auth/callback?code=pasted-code&state=${state}`;
+				},
+			});
+
+			expect(credential.accountId).toBe("acct");
+			expect(exchangeBody?.get("code")).toBe("pasted-code");
+			expect(exchangeBody?.get("redirect_uri")).toBe("http://localhost:1455/auth/callback");
+		} finally {
+			blocker.close();
+		}
 	});
 });

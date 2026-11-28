@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
 	type ExtensionAPI,
-	type ExtensionContext,
+	type ExtensionToolContext,
 	SessionManager,
 	type ToolDefinition,
 } from "@earendil-works/pi-coding-agent";
@@ -70,7 +70,7 @@ export function extensionFixture(cwd: string) {
 			handlers.set(event, handler);
 		},
 	} as ExtensionAPI;
-	const ctx: ExtensionContext = {
+	const ctx: ExtensionToolContext = {
 		cwd,
 		hasUI: false,
 		thinkingLevel: "off",
@@ -99,6 +99,10 @@ export function extensionFixture(cwd: string) {
 		},
 		getContextUsage: () => undefined,
 		getSystemPrompt: () => "",
+		tools: [],
+		executeTool: () => {
+			throw new Error("Unexpected fixture nested tool call");
+		},
 	};
 	return {
 		api,

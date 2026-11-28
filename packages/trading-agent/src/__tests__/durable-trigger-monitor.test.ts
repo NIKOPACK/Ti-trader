@@ -57,9 +57,10 @@ function harness(store: MonitoringStore, scope = SCOPE) {
 	} as unknown as ExtensionCommandContext;
 	const api: Partial<ExtensionAPI> = {
 		registerCommand: () => {},
-		on: (event, handler) => {
+		on: ((event: string, handler: unknown) => {
 			handlers.set(event, handler as (event: unknown, ctx: ExtensionContext) => Promise<void>);
-		},
+			return () => handlers.delete(event);
+		}) as ExtensionAPI["on"],
 		sendMessage,
 	};
 	const options = { store, getScope: () => ({ ...scope, mode: runtime.mode }) };

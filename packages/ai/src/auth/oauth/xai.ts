@@ -2,7 +2,7 @@
  * xAI OAuth device-code flow.
  */
 
-import type { OAuthAuth, OAuthCredential, ProviderAuthInteraction } from "../types.ts";
+import type { LoginOptions, OAuthAuth, OAuthCredential, ProviderAuthInteraction } from "../types.ts";
 import { pollOAuthDeviceCodeFlow } from "./device-code.ts";
 
 const XAI_CLIENT_ID = "b1a00492-073a-47ea-816f-4c329264a828";
@@ -198,8 +198,8 @@ async function pollForTokens(device: XaiDeviceCode, signal: AbortSignal): Promis
 	});
 }
 
-async function loginXai(interaction: ProviderAuthInteraction): Promise<OAuthCredential> {
-	const device = await requestDeviceCode(interaction.signal, interaction.referrer);
+async function loginXai(interaction: ProviderAuthInteraction, options?: LoginOptions): Promise<OAuthCredential> {
+	const device = await requestDeviceCode(interaction.signal, options?.agentName);
 	interaction.notify({
 		type: "device_code",
 		userCode: device.userCode,

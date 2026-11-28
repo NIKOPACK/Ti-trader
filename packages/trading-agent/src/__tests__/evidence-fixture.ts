@@ -2,6 +2,7 @@ import type {
 	ExtensionAPI,
 	ExtensionCommandContext,
 	ExtensionContext,
+	ExtensionToolContext,
 	ToolDefinition,
 } from "@earendil-works/pi-coding-agent";
 import {
@@ -149,7 +150,10 @@ export function evidenceExtensionHarness() {
 	const sendMessage = vi.fn<ExtensionAPI["sendMessage"]>();
 	const appendEntry = vi.fn<ExtensionAPI["appendEntry"]>();
 	const api: Partial<ExtensionAPI> = {
-		on: (event: string, handler: (event: never, ctx: ExtensionContext) => unknown) => handlers.set(event, handler),
+		on: ((event: string, handler: (event: never, ctx: ExtensionContext) => unknown) => {
+			handlers.set(event, handler);
+			return () => handlers.delete(event);
+		}) as ExtensionAPI["on"],
 		registerTool: (tool) => {
 			tools.set(tool.name, {
 				name: tool.name,
@@ -175,15 +179,18 @@ export function evidenceExtensionHarness() {
 	const confirm = vi.fn(async () => true);
 	const notify = vi.fn();
 	const ui: Partial<ExtensionCommandContext["ui"]> = { confirm, notify };
-	const ctx: Partial<ExtensionCommandContext> = {
+	// Serves both command handlers and tool calls, which also receive the nested tool runner.
+	const ctx: Partial<ExtensionCommandContext & ExtensionToolContext> = {
 		hasUI: true,
 		mode: "tui",
 		ui: ui as ExtensionCommandContext["ui"],
 		waitForIdle: async () => {},
+		tools: [],
+		executeTool: vi.fn<ExtensionToolContext["executeTool"]>(),
 	};
 	return {
 		api: api as ExtensionAPI,
-		ctx: ctx as ExtensionCommandContext,
+		ctx: ctx as ExtensionCommandContext & ExtensionToolContext,
 		tools,
 		commands,
 		sendMessage,

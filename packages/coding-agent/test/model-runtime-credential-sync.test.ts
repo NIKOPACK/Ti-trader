@@ -217,6 +217,36 @@ describe("ModelRuntime credential synchronization", () => {
 		expect(runtime.hasConfiguredAuth("local-only")).toBe(true);
 	});
 
+	it("never refreshes from the network when the app disables model network access", async () => {
+		const refreshModels = vi.fn<NonNullable<Provider["refreshModels"]>>(async () => {});
+		const runtime = await ModelRuntime.create({
+			credentials: AuthStorage.inMemory(),
+			modelsPath: null,
+			enableModelNetwork: false,
+		});
+		runtime.registerNativeProvider(provider("forbidden", { refreshModels }));
+
+		await runtime.refresh({ allowNetwork: true, providers: ["forbidden"] });
+
+		expect(runtime.isModelNetworkEnabled()).toBe(false);
+		expect(refreshModels).toHaveBeenCalled();
+		expect(refreshModels.mock.calls.every(([context]) => context.allowNetwork === false)).toBe(true);
+	});
+
+	it("lets an explicit request use the network when only PI_OFFLINE disables it by default", async () => {
+		vi.stubEnv("PI_OFFLINE", "1");
+		const refreshModels = vi.fn<NonNullable<Provider["refreshModels"]>>(async () => {});
+		const runtime = await ModelRuntime.create({ credentials: AuthStorage.inMemory(), modelsPath: null });
+		runtime.registerNativeProvider(provider("offline-default", { refreshModels }));
+		await runtime.setRuntimeApiKey("offline-default", "offline-default-key");
+
+		await runtime.refresh({ providers: ["offline-default"] });
+		await runtime.refresh({ allowNetwork: true, providers: ["offline-default"] });
+
+		expect(refreshModels.mock.calls.map(([context]) => context.allowNetwork)).toContain(false);
+		expect(refreshModels.mock.calls.at(-1)?.[0].allowNetwork).toBe(true);
+	});
+
 	it("keeps provider-scoped refreshes from superseding unrelated providers", async () => {
 		let markStarted: (() => void) | undefined;
 		let finish: (() => void) | undefined;

@@ -1,3 +1,4 @@
+import type { JsonObject } from "../types.ts";
 import { redactProviderErrorText, redactProviderErrorValue } from "./error-body.ts";
 
 export interface DiagnosticErrorInfo {
@@ -11,7 +12,7 @@ export interface AssistantMessageDiagnostic {
 	type: string;
 	timestamp: number;
 	error?: DiagnosticErrorInfo;
-	details?: Record<string, unknown>;
+	details?: JsonObject;
 }
 
 export function formatThrownValue(value: unknown): string {
@@ -34,13 +35,13 @@ export function extractDiagnosticError(error: unknown): DiagnosticErrorInfo {
 export function createAssistantMessageDiagnostic(
 	type: string,
 	error: unknown,
-	details?: Record<string, unknown>,
+	details?: JsonObject,
 ): AssistantMessageDiagnostic {
 	return {
 		type,
 		timestamp: Date.now(),
 		error: extractDiagnosticError(error),
-		details: details === undefined ? undefined : (redactProviderErrorValue(details) as Record<string, unknown>),
+		details: details === undefined ? undefined : (redactProviderErrorValue(details) as JsonObject),
 	};
 }
 

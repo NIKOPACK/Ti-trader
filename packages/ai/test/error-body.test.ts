@@ -5,13 +5,20 @@
 // Bedrock ServiceException), plus the non-Error fallback, truncation, the empty
 // parsed-body edge case, and the formatProviderError compose helper.
 
+import type { AddressInfo } from "node:net";
+import { createServer } from "node:net";
+import { getHeapStatistics } from "node:v8";
+import OpenAI from "openai";
 import { describe, expect, it } from "vitest";
 import {
 	formatProviderError,
 	MAX_PROVIDER_ERROR_BODY_CHARS,
 	normalizeProviderError,
 	sanitizeProviderErrorCause,
+	truncateErrorText,
+	withCauseDetail,
 } from "../src/utils/error-body.ts";
+import { collectGarbage } from "./memory-helpers.ts";
 
 describe("normalizeProviderError", () => {
 	it("extracts status and body from a Mistral-shaped error", () => {
@@ -175,6 +182,58 @@ describe("normalizeProviderError", () => {
 		expect(norm.body?.length).toBeLessThan(longBody.length);
 	});
 
+	it("sets messageCarriesBody when the message already contains the extracted body", () => {
+		const error = Object.assign(new Error("500: upstream exploded"), {
+			statusCode: 500,
+			body: "upstream exploded",
+		});
+
+		const norm = normalizeProviderError(error);
+
+		expect(norm.messageCarriesBody).toBe(true);
+	});
+
+	it("redacts nested error causes while preserving safe classification fields", () => {
+		const nested = Object.assign(new Error("refresh_token=nested-secret"), { code: "invalid_grant" });
+		const source = Object.assign(new Error("Authorization: Bearer cause-secret"), {
+			name: "AbortError",
+			code: "ABORT_ERR",
+			status: 401,
+			cause: nested,
+		});
+
+		const sanitized = sanitizeProviderErrorCause(source) as Error & {
+			cause: Error & { code: string };
+			code: string;
+			status: number;
+		};
+
+		expect(sanitized.name).toBe("AbortError");
+		expect(sanitized.code).toBe("ABORT_ERR");
+		expect(sanitized.status).toBe(401);
+		expect(sanitized.cause.code).toBe("invalid_grant");
+		expect(`${sanitized.message}\n${sanitized.stack}\n${sanitized.cause.message}`).not.toMatch(
+			/cause-secret|nested-secret/,
+		);
+	});
+
+	it("redacts provider-prefixed environment credential keys", () => {
+		const secrets = ["openai-secret", "anthropic-secret", "aws-secret"];
+		const error = Object.assign(new Error("OPENAI_API_KEY=openai-secret ANTHROPIC_AUTH_TOKEN=anthropic-secret"), {
+			status: 401,
+			body: JSON.stringify({
+				OPENAI_API_KEY: "openai-secret",
+				ANTHROPIC_AUTH_TOKEN: "anthropic-secret",
+				AWS_SECRET_ACCESS_KEY: "aws-secret",
+			}),
+		});
+
+		const serialized = JSON.stringify(normalizeProviderError(error));
+
+		for (const secret of secrets) expect(serialized).not.toContain(secret);
+		expect(serialized).toContain("[REDACTED]");
+	});
+
 	it("redacts credentials before truncating provider messages and bodies", () => {
 		const secrets = ["message-secret", "json-secret", "query-secret", "nested-secret", "bearer-secret"];
 		const body = JSON.stringify({
@@ -202,58 +261,6 @@ describe("normalizeProviderError", () => {
 		expect(norm.body).toContain("gateway_denied");
 		expect(norm.body).toContain("[REDACTED]");
 		expect(norm.body).toContain("[truncated");
-	});
-
-	it("redacts provider-prefixed environment credential keys", () => {
-		const secrets = ["openai-secret", "anthropic-secret", "aws-secret"];
-		const error = Object.assign(new Error("OPENAI_API_KEY=openai-secret ANTHROPIC_AUTH_TOKEN=anthropic-secret"), {
-			status: 401,
-			body: JSON.stringify({
-				OPENAI_API_KEY: "openai-secret",
-				ANTHROPIC_AUTH_TOKEN: "anthropic-secret",
-				AWS_SECRET_ACCESS_KEY: "aws-secret",
-			}),
-		});
-
-		const serialized = JSON.stringify(normalizeProviderError(error));
-
-		for (const secret of secrets) expect(serialized).not.toContain(secret);
-		expect(serialized).toContain("[REDACTED]");
-	});
-
-	it("redacts nested error causes while preserving safe classification fields", () => {
-		const nested = Object.assign(new Error("refresh_token=nested-secret"), { code: "invalid_grant" });
-		const source = Object.assign(new Error("Authorization: Bearer cause-secret"), {
-			name: "AbortError",
-			code: "ABORT_ERR",
-			status: 401,
-			cause: nested,
-		});
-
-		const sanitized = sanitizeProviderErrorCause(source) as Error & {
-			cause: Error & { code: string };
-			code: string;
-			status: number;
-		};
-
-		expect(sanitized.name).toBe("AbortError");
-		expect(sanitized.code).toBe("ABORT_ERR");
-		expect(sanitized.status).toBe(401);
-		expect(sanitized.cause.code).toBe("invalid_grant");
-		expect(`${sanitized.message}\n${sanitized.stack}\n${sanitized.cause.message}`).not.toMatch(
-			/cause-secret|nested-secret/,
-		);
-	});
-
-	it("sets messageCarriesBody when the message already contains the extracted body", () => {
-		const error = Object.assign(new Error("500: upstream exploded"), {
-			statusCode: 500,
-			body: "upstream exploded",
-		});
-
-		const norm = normalizeProviderError(error);
-
-		expect(norm.messageCarriesBody).toBe(true);
 	});
 });
 
@@ -297,5 +304,61 @@ describe("formatProviderError", () => {
 		const norm = normalizeProviderError({ reason: "boom" });
 
 		expect(formatProviderError(norm)).toBe('{"reason":"boom"}');
+	});
+});
+
+// #9265
+describe("truncateErrorText", () => {
+	it("keeps an excerpt that does not hold the whole body alive", async () => {
+		await collectGarbage();
+		const before = getHeapStatistics().used_heap_size;
+		const kept = (() => {
+			const body = "<html>".repeat(1_000_000);
+			return truncateErrorText(body, MAX_PROVIDER_ERROR_BODY_CHARS);
+		})();
+		await collectGarbage();
+		expect(kept.startsWith("<html><html>")).toBe(true);
+		expect(kept.endsWith(`[truncated ${6_000_000 - MAX_PROVIDER_ERROR_BODY_CHARS} chars]`)).toBe(true);
+		// A slice would keep the 6 MB body alive with the excerpt.
+		expect(getHeapStatistics().used_heap_size - before).toBeLessThan(1_000_000);
+	});
+});
+
+describe("connection error cause detail", () => {
+	it("appends the deepest cause of a connection error with no status or body", () => {
+		const socketError = Object.assign(new Error("connect ECONNREFUSED 127.0.0.1:8080"), { code: "ECONNREFUSED" });
+		const fetchError = new TypeError("fetch failed", { cause: socketError });
+		const error = new Error("Connection error.", { cause: fetchError });
+
+		expect(formatProviderError(normalizeProviderError(error))).toBe(
+			"Connection error.: connect ECONNREFUSED 127.0.0.1:8080",
+		);
+	});
+
+	it("adds the error code when the cause message lacks it", () => {
+		const cause = Object.assign(new Error("other side closed"), { code: "UND_ERR_SOCKET" });
+		const error = new Error("Connection error.", { cause });
+
+		expect(withCauseDetail(error)).toBe("Connection error.: other side closed (UND_ERR_SOCKET)");
+	});
+
+	it("leaves errors without a cause unchanged", () => {
+		expect(withCauseDetail(new Error("Connection error."))).toBe("Connection error.");
+	});
+
+	it("surfaces the reason from a real openai SDK connection failure", async () => {
+		const server = createServer();
+		await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+		const port = (server.address() as AddressInfo).port;
+		await new Promise<void>((resolve) => server.close(() => resolve()));
+
+		const client = new OpenAI({ apiKey: "test", baseURL: `http://127.0.0.1:${port}/v1`, maxRetries: 0 });
+		const error = await client.chat.completions
+			.create({ model: "m", messages: [{ role: "user", content: "hi" }] })
+			.catch((e: unknown) => e);
+
+		expect(formatProviderError(normalizeProviderError(error))).toBe(
+			`Connection error.: connect ECONNREFUSED 127.0.0.1:${port}`,
+		);
 	});
 });

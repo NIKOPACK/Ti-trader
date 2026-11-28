@@ -68,7 +68,7 @@ Unreleased 源码中，`subagent` 支持筛选、技术、事件、衍生品、�
 
 ## 远程访问边界
 
-`ti-trader` 当前只提供本机 CLI/TUI 和一次性 print 模式，不提供远程交易 server。工作区中的 `@earendil-works/pi-protocol`、`@earendil-works/pi-client` 与 coding-agent `RemoteSession` 是实验性库组件，没有接入 `ti` 启动链；Pi 的 `--mode rpc` 使用 stdin/stdout JSONL，是另一套本地进程集成协议，不是 CBOR 远程服务。
+`ti-trader` 当前只提供本机 CLI/TUI 和一次性 print 模式，不提供远程交易 server。Pi 的 `--mode rpc` 使用 stdin/stdout JSONL，是本地进程集成协议，不是远程交易服务。
 
 未来若把 Ti 暴露到 Unix socket 或网络，不能把现有库测试当成生产准入证据。启用前必须设计并审计身份认证、按会话与交易账户授权、TLS 或等价传输保护、租约所有权、交易工具 allowlist、逐单确认语义以及撤销和审计路径。
 
@@ -82,7 +82,7 @@ node packages/trading-agent/dist/bundle/cli.js -p "分析 BTC 1h 走势并说明
 node packages/trading-agent/dist/bundle/cli.js --mode live --exchange binance
 ```
 
-`build:trading` 先构建本仓库的 pi fork（`packages/tui`、`ai`、`agent`、`coding-agent` 等），再由 `scripts/build-trading-agent-bundle.mjs` 用 esbuild 把它打进 `dist/bundle/`。发布的 `ti-trader` 运行的就是这份 fork，不从 npm 安装 `@earendil-works/*`；npm 上的 0.84.3 缺少 Ti 依赖的交互模式选项和加固。
+`build:trading` 先构建本仓库的 pi fork（`packages/tui`、`ai`、`agent`、`coding-agent` 等），再由 `scripts/build-trading-agent-bundle.mjs` 用 esbuild 把它打进 `dist/bundle/`。发布的 `ti-trader` 运行的就是这份 fork（基于上游 pi 1.7.0），不从 npm 安装 `@earendil-works/*`；npm 上的上游版本缺少 Ti 依赖的交互模式选项和加固。
 
 `dist/*.d.ts` 仍引用 pi 的扩展 API 类型（如 `ExtensionAPI`），运行时不需要它们。要对 `ti-trader` 的库 API 做类型检查，需自行安装 `@earendil-works/pi-coding-agent` 与 `typebox` 作为开发依赖。
 

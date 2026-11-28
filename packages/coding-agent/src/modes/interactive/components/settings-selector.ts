@@ -10,16 +10,29 @@ import {
 	SettingsList,
 	Spacer,
 	Text,
+	type WheelScrollLines,
 } from "@earendil-works/pi-tui";
 import { formatHttpIdleTimeoutMs, HTTP_IDLE_TIMEOUT_CHOICES } from "../../../core/http-dispatcher.ts";
-import type {
-	DefaultProjectTrust,
-	FullscreenExitOutput,
-	MermaidRenderingMode,
-	TuiMode,
-	WarningSettings,
+import { SETTINGS_DEFAULTS } from "../../../core/settings-defaults.ts";
+import {
+	CACHE_WARMING_MODES,
+	type CacheWarmingMode,
+	type DefaultProjectTrust,
+	type FullscreenExitOutput,
+	type MermaidRenderingMode,
+	type NoticeSettings,
+	type QuietStartup,
+	type SessionShareDestination,
+	type TuiMode,
+	type WarningSettings,
 } from "../../../core/settings-manager.ts";
-import { getSettingsListTheme, parseAutoThemeSetting, type TerminalTheme, theme } from "../theme/theme.ts";
+import {
+	getSettingsListTheme,
+	parseAutoThemeSetting,
+	SYSTEM_THEME_NAME,
+	type TerminalTheme,
+	theme,
+} from "../theme/theme.ts";
 import { DynamicBorder } from "./dynamic-border.ts";
 import { keyDisplayText } from "./keybinding-hints.ts";
 import { SelectSubmenu, SteppedSubmenu, type SteppedSubmenuStep } from "./settings-submenu.ts";
@@ -70,7 +83,9 @@ export interface SettingsConfig {
 	steeringMode: "all" | "one-at-a-time";
 	followUpMode: "all" | "one-at-a-time";
 	transport: Transport;
+	sessionShareDestination: SessionShareDestination;
 	httpIdleTimeoutMs: number;
+	cacheWarmingMode: CacheWarmingMode;
 	thinkingLevel: ThinkingLevel;
 	availableThinkingLevels: ThinkingLevel[];
 	modelThinkingLevels: Record<string, ThinkingLevel>;
@@ -79,23 +94,24 @@ export interface SettingsConfig {
 	availableThemes: string[];
 	hideThinkingBlock: boolean;
 	mermaidRenderingMode: MermaidRenderingMode;
-	showCacheMissNotices: boolean;
 	collapseChangelog: boolean;
-	enableInstallTelemetry: boolean;
 	doubleEscapeAction: "fork" | "tree" | "none";
 	treeFilterMode: "default" | "no-tools" | "user-only" | "labeled-only" | "all";
 	showHardwareCursor: boolean;
 	editorPaddingX: number;
 	outputPad: 0 | 1;
 	autocompleteMaxVisible: number;
-	quietStartup: boolean;
+	quietStartup: QuietStartup;
 	defaultProjectTrust: DefaultProjectTrust;
 	clearOnShrink: boolean;
 	showTerminalProgress: boolean;
 	tuiMode: TuiMode;
 	fullscreenExitOutput: FullscreenExitOutput;
 	fullscreenScrollbar: ScrollViewScrollbar;
+	fullscreenCopyOnSelect: boolean;
+	fullscreenWheelScrollLines: WheelScrollLines;
 	warnings: WarningSettings;
+	notices: NoticeSettings;
 }
 
 export interface SettingsCallbacks {
@@ -108,76 +124,110 @@ export interface SettingsCallbacks {
 	onSteeringModeChange: (mode: "all" | "one-at-a-time") => void;
 	onFollowUpModeChange: (mode: "all" | "one-at-a-time") => void;
 	onTransportChange: (transport: Transport) => void;
+	onSessionShareDestinationChange: (destination: SessionShareDestination) => void;
 	onHttpIdleTimeoutMsChange: (timeoutMs: number) => void;
+	onCacheWarmingModeChange: (mode: CacheWarmingMode) => void;
 	onModelThinkingLevelChange: (provider: string, modelId: string, level: ThinkingLevel) => void;
 	onModelThinkingLevelRemove: (provider: string, modelId: string) => void;
 	onThemeChange: (theme: string) => void;
 	onThemePreview?: (theme: string) => void;
 	onHideThinkingBlockChange: (hidden: boolean) => void;
 	onMermaidRenderingModeChange: (mode: MermaidRenderingMode) => void;
-	onShowCacheMissNoticesChange: (shown: boolean) => void;
 	onCollapseChangelogChange: (collapsed: boolean) => void;
-	onEnableInstallTelemetryChange: (enabled: boolean) => void;
 	onDoubleEscapeActionChange: (action: "fork" | "tree" | "none") => void;
 	onTreeFilterModeChange: (mode: "default" | "no-tools" | "user-only" | "labeled-only" | "all") => void;
 	onShowHardwareCursorChange: (enabled: boolean) => void;
 	onEditorPaddingXChange: (padding: number) => void;
 	onOutputPadChange: (padding: 0 | 1) => void;
 	onAutocompleteMaxVisibleChange: (maxVisible: number) => void;
-	onQuietStartupChange: (enabled: boolean) => void;
+	onQuietStartupChange: (quiet: QuietStartup) => void;
 	onDefaultProjectTrustChange: (defaultProjectTrust: DefaultProjectTrust) => void;
 	onClearOnShrinkChange: (enabled: boolean) => void;
 	onShowTerminalProgressChange: (enabled: boolean) => void;
 	onTuiModeChange: (mode: TuiMode) => void;
 	onFullscreenExitOutputChange: (output: FullscreenExitOutput) => void;
 	onFullscreenScrollbarChange: (mode: ScrollViewScrollbar) => void;
+	onFullscreenCopyOnSelectChange: (enabled: boolean) => void;
+	onFullscreenWheelScrollLinesChange: (lines: WheelScrollLines) => void;
 	onWarningsChange: (warnings: WarningSettings) => void;
+	onNoticeChange: (key: keyof NoticeSettings, shown: boolean) => void;
 	onCancel: () => void;
 }
 
+interface ToggleSetting<K extends string> {
+	key: K;
+	label: string;
+	description: string;
+	/** Localization key of the description. */
+	descriptionKey: string;
+}
+
+const WARNING_TOGGLES: readonly ToggleSetting<keyof WarningSettings>[] = [
+	{
+		key: "anthropicExtraUsage",
+		label: "Anthropic extra usage",
+		description: "Warn when Anthropic subscription auth may use paid extra usage",
+		descriptionKey: "settings.warning.anthropic-extra-usage",
+	},
+];
+
+const NOTICE_TOGGLES: readonly ToggleSetting<keyof NoticeSettings>[] = [
+	{
+		key: "cacheMisses",
+		label: "Cache misses",
+		description: "Show a notice when a response re-bills a significant part of the prompt cache",
+		descriptionKey: "settings.notice.cache-misses",
+	},
+	{
+		key: "cacheWarming",
+		label: "Cache warming",
+		description: "Show the cost of cache warming requests",
+		descriptionKey: "settings.notice.cache-warming",
+	},
+	{
+		key: "compactionCosts",
+		label: "Compaction costs",
+		description: "Show the cost of compactions and branch summaries",
+		descriptionKey: "settings.notice.compaction-costs",
+	},
+	{
+		key: "reasoningDrops",
+		label: "Reasoning drops",
+		description: "Show a notice when a provider drops reasoning items from a request",
+		descriptionKey: "settings.notice.reasoning-drops",
+	},
+];
+
 /**
- * A submenu component for selecting from a list of options.
+ * A submenu of true/false settings that are stored together in one settings object, such as `warnings`.
  */
-class WarningSettingsSubmenu extends Container {
+class ToggleSettingsSubmenu<K extends string> extends Container {
 	private settingsList: SettingsList;
-	private state: WarningSettings;
 
 	constructor(
-		warnings: WarningSettings,
-		onChange: (warnings: WarningSettings) => void,
+		toggles: readonly ToggleSetting<K>[],
+		values: Partial<Record<K, boolean>>,
+		defaults: Record<K, boolean>,
+		onChange: (key: K, value: boolean) => void,
 		onCancel: () => void,
 		localizer?: DescriptionLocalizer,
 	) {
 		super();
 
-		this.state = { ...warnings };
-
-		const items: SettingItem[] = [
-			{
-				id: "anthropic-extra-usage",
-				label: "Anthropic extra usage",
-				description: describe(
-					localizer,
-					"settings.warning.anthropic-extra-usage",
-					"Warn when Anthropic subscription auth may use paid extra usage",
-				),
-				currentValue: (this.state.anthropicExtraUsage ?? true) ? "true" : "false",
-				values: ["true", "false"],
-			},
-		];
+		const items: SettingItem[] = toggles.map((toggle) => ({
+			id: toggle.key,
+			label: toggle.label,
+			description: describe(localizer, toggle.descriptionKey, toggle.description),
+			currentValue: (values[toggle.key] ?? defaults[toggle.key]) ? "true" : "false",
+			values: ["true", "false"],
+		}));
 
 		this.settingsList = new SettingsList(
 			items,
 			Math.min(items.length, 10),
 			getSettingsListTheme(),
-			(id, newValue) => {
-				switch (id) {
-					case "anthropic-extra-usage":
-						this.state = { ...this.state, anthropicExtraUsage: newValue === "true" };
-						onChange({ ...this.state });
-						break;
-				}
-			},
+			// Item ids are the toggle keys.
+			(id, newValue) => onChange(id as K, newValue === "true"),
 			onCancel,
 		);
 
@@ -209,24 +259,39 @@ function modelItemLabel(model: Model<any>): string {
 	return `${model.id} ${theme.fg("muted", `[${model.provider}]`)}`;
 }
 
-function themeItems(availableThemes: string[]): SelectItem[] {
-	return availableThemes.map((name) => ({ value: name, label: name }));
+function themeItems(availableThemes: string[], currentTheme: string, localizer?: DescriptionLocalizer): SelectItem[] {
+	return availableThemes.map((name) => ({
+		value: name,
+		label: `${name === currentTheme ? "✓ " : "  "}${name}`,
+		...(name === SYSTEM_THEME_NAME
+			? { description: describe(localizer, "settings.theme.system", "Theme created from your terminal's colors") }
+			: {}),
+	}));
 }
 
 const AUTOMATIC_THEME_VALUE = "/";
 
-function singleModeThemeItems(availableThemes: string[], localizer?: DescriptionLocalizer): SelectItem[] {
+/** The system theme comes first, then automatic mode, then the remaining themes. */
+function singleModeThemeItems(
+	availableThemes: string[],
+	currentTheme: string,
+	localizer?: DescriptionLocalizer,
+): SelectItem[] {
+	const items = themeItems(availableThemes, currentTheme, localizer);
+	const systemIndex = items.findIndex((item) => item.value === SYSTEM_THEME_NAME);
+	const system = systemIndex === -1 ? [] : items.splice(systemIndex, 1);
 	return [
+		...system,
 		{
 			value: AUTOMATIC_THEME_VALUE,
-			label: "Automatic",
+			label: "  automatic",
 			description: describe(
 				localizer,
 				"settings.theme.automatic",
 				"Use separate themes for light and dark terminal appearance",
 			),
 		},
-		...themeItems(availableThemes),
+		...items,
 	];
 }
 
@@ -244,7 +309,7 @@ function defaultAutomaticThemes(
 	if (autoTheme) return autoTheme;
 
 	const currentFixedTheme = currentThemeSetting.includes("/") ? undefined : currentThemeSetting;
-	const themeName = preferredTheme(availableThemes, currentFixedTheme, "dark");
+	const themeName = preferredTheme(availableThemes, currentFixedTheme, SYSTEM_THEME_NAME);
 	return { lightTheme: themeName, darkTheme: themeName };
 }
 
@@ -285,7 +350,7 @@ class ThemeSubmenu extends Container {
 		this.singleTheme = preferredTheme(
 			availableThemes,
 			fixedTheme ?? (autoTheme ? this.getActiveAutomaticTheme() : undefined),
-			"dark",
+			SYSTEM_THEME_NAME,
 		);
 
 		if (this.mode === "automatic") {
@@ -312,9 +377,9 @@ class ThemeSubmenu extends Container {
 			describe(
 				this.localizer,
 				"settings.theme.select",
-				"Select a theme, or choose Automatic to follow terminal appearance.",
+				"Select a theme, or choose automatic to follow terminal appearance.",
 			),
-			singleModeThemeItems(this.availableThemes, this.localizer),
+			singleModeThemeItems(this.availableThemes, this.singleTheme, this.localizer),
 			this.singleTheme,
 			(value) => {
 				if (value === AUTOMATIC_THEME_VALUE) {
@@ -470,7 +535,7 @@ class ThemeSubmenu extends Container {
 		return new SelectSubmenu(
 			title,
 			description,
-			themeItems(this.availableThemes),
+			themeItems(this.availableThemes, currentValue, this.localizer),
 			currentValue,
 			onSelect,
 			() => {
@@ -517,7 +582,9 @@ export class SettingsSelectorComponent extends Container {
 		const supportsImages = getCapabilities().images;
 		const followUpKey = keyDisplayText("app.message.followUp");
 		const cycleThinkingKey = keyDisplayText("app.thinking.cycle");
+		const copyKey = keyDisplayText("app.message.copy");
 		let currentWarnings = { ...config.warnings };
+		let currentNotices = { ...config.notices };
 		const currentModelThinkingLevels = { ...config.modelThinkingLevels };
 		const defaultModelByValue = new Map(
 			config.availableDefaultModels.map((model) => [modelSettingKey(model), model]),
@@ -565,6 +632,16 @@ export class SettingsSelectorComponent extends Container {
 				values: ["sse", "websocket", "websocket-cached", "auto"],
 			},
 			{
+				id: "share-destination",
+				label: "Session share destination",
+				description: localized(
+					"settings.share-destination",
+					"Where to upload sessions with /share (auto prefers Radius when authenticated, otherwise GitHub Gist)",
+				),
+				currentValue: config.sessionShareDestination,
+				values: ["auto", "gist", "radius"],
+			},
+			{
 				id: "http-idle-timeout",
 				label: "HTTP idle timeout",
 				description: localized(
@@ -573,6 +650,16 @@ export class SettingsSelectorComponent extends Container {
 				),
 				currentValue: formatHttpIdleTimeoutMs(config.httpIdleTimeoutMs),
 				values: HTTP_IDLE_TIMEOUT_CHOICES.map((choice) => choice.label),
+			},
+			{
+				id: "cache-warming-mode",
+				label: "Cache warming",
+				description: localized(
+					"settings.cache-warming-mode",
+					"off; streaming while the agent runs; idle also between runs while continuation stays profitable",
+				),
+				currentValue: config.cacheWarmingMode,
+				values: [...CACHE_WARMING_MODES],
 			},
 			{
 				id: "hide-thinking",
@@ -589,16 +676,6 @@ export class SettingsSelectorComponent extends Container {
 				values: ["off", "final", "streaming"],
 			},
 			{
-				id: "cache-miss-notices",
-				label: "Cache miss notices",
-				description: localized(
-					"settings.cache-miss-notices",
-					"Show transcript notices for significant prompt-cache misses and compaction costs",
-				),
-				currentValue: config.showCacheMissNotices ? "true" : "false",
-				values: ["true", "false"],
-			},
-			{
 				id: "collapse-changelog",
 				label: "Collapse changelog",
 				description: localized("settings.collapse-changelog", "Show condensed changelog after updates"),
@@ -608,19 +685,12 @@ export class SettingsSelectorComponent extends Container {
 			{
 				id: "quiet-startup",
 				label: "Quiet startup",
-				description: localized("settings.quiet-startup", "Disable verbose printing at startup"),
-				currentValue: config.quietStartup ? "true" : "false",
-				values: ["true", "false"],
-			},
-			{
-				id: "install-telemetry",
-				label: "Install telemetry",
 				description: localized(
-					"settings.install-telemetry",
-					"Send an anonymous version/update ping after changelog-detected updates",
+					"settings.quiet-startup",
+					"Disable verbose printing at startup (header: keep only the startup header)",
 				),
-				currentValue: config.enableInstallTelemetry ? "true" : "false",
-				values: ["true", "false"],
+				currentValue: String(config.quietStartup),
+				values: ["true", "header", "false"],
 			},
 			{
 				id: "default-project-trust",
@@ -655,11 +725,34 @@ export class SettingsSelectorComponent extends Container {
 				description: localized("settings.warnings", "Enable or disable individual warnings"),
 				currentValue: "configure",
 				submenu: (_currentValue, done) =>
-					new WarningSettingsSubmenu(
+					new ToggleSettingsSubmenu(
+						WARNING_TOGGLES,
 						currentWarnings,
-						(warnings) => {
-							currentWarnings = warnings;
-							callbacks.onWarningsChange(warnings);
+						SETTINGS_DEFAULTS.warnings,
+						(key, value) => {
+							currentWarnings = { ...currentWarnings, [key]: value };
+							callbacks.onWarningsChange(currentWarnings);
+						},
+						() => done(),
+						localizer,
+					),
+			},
+			{
+				id: "notices",
+				label: "Notices",
+				description: localized(
+					"settings.notices",
+					"Notices about cache misses, cache warming, compaction costs and dropped reasoning",
+				),
+				currentValue: "configure",
+				submenu: (_currentValue, done) =>
+					new ToggleSettingsSubmenu(
+						NOTICE_TOGGLES,
+						currentNotices,
+						SETTINGS_DEFAULTS.notices,
+						(key, shown) => {
+							currentNotices = { ...currentNotices, [key]: shown };
+							callbacks.onNoticeChange(key, shown);
 						},
 						() => done(),
 						localizer,
@@ -731,15 +824,16 @@ export class SettingsSelectorComponent extends Container {
 								const levels = (
 									model.reasoning ? getSupportedThinkingLevels(model) : ["off"]
 								) as ThinkingLevel[];
+								const activeLevel = currentModelThinkingLevels[ctx.model];
 								const items: SelectItem[] = levels.map((level) => ({
 									value: level,
-									label: level,
+									label: `${level === activeLevel ? "✓ " : "  "}${level}`,
 									description: localized(`settings.thinking.${level}`, THINKING_DESCRIPTIONS[level]),
 								}));
 								if (currentModelThinkingLevels[ctx.model] !== undefined) {
 									items.push({
 										value: CLEAR_OVERRIDE_VALUE,
-										label: "(clear override)",
+										label: "  (clear override)",
 										description: localized(
 											"settings.model-thinking.clear",
 											`Revert to global default (${config.thinkingLevel})`,
@@ -782,7 +876,10 @@ export class SettingsSelectorComponent extends Container {
 			{
 				id: "tui-mode",
 				label: "TUI mode",
-				description: localized("settings.tui-mode", "Interface layout; fullscreen mode is experimental"),
+				description: localized(
+					"settings.tui-mode",
+					"Interface layout; regular mode uses the terminal's normal scrollback",
+				),
 				currentValue: config.tuiMode,
 				values: ["regular", "fullscreen"],
 			},
@@ -805,6 +902,33 @@ export class SettingsSelectorComponent extends Container {
 				),
 				currentValue: config.fullscreenScrollbar,
 				values: ["auto", "always", "hidden"],
+			},
+			{
+				id: "fullscreen-copy-on-select",
+				label: "Fullscreen copy on select",
+				description: localized(
+					"settings.fullscreen-copy-on-select",
+					`Automatically copy selected text in fullscreen mode; disable to copy selections with ${copyKey}`,
+					{ copyKey },
+				),
+				currentValue: config.fullscreenCopyOnSelect ? "true" : "false",
+				values: ["true", "false"],
+			},
+			{
+				id: "fullscreen-wheel-scroll-lines",
+				label: "Fullscreen wheel scrolling",
+				description: localized(
+					"settings.fullscreen-wheel-scroll-lines",
+					"Lines per mouse-wheel event in fullscreen mode; 'auto' speeds up fast wheel spins where the terminal does not",
+				),
+				currentValue: String(config.fullscreenWheelScrollLines),
+				values: [
+					"auto",
+					...[...new Set([1, 2, 3, 5, 10, config.fullscreenWheelScrollLines])]
+						.filter((lines) => lines !== "auto")
+						.sort((a, b) => a - b)
+						.map(String),
+				],
 			},
 			{
 				id: "theme",
@@ -872,10 +996,7 @@ export class SettingsSelectorComponent extends Container {
 		items.splice(skillCommandsIndex + 1, 0, {
 			id: "show-hardware-cursor",
 			label: "Show hardware cursor",
-			description: localized(
-				"settings.show-hardware-cursor",
-				"Show the terminal cursor while still positioning it for IME support",
-			),
+			description: localized("settings.show-hardware-cursor", "Use the terminal cursor instead of the drawn cursor"),
 			currentValue: config.showHardwareCursor ? "true" : "false",
 			values: ["true", "false"],
 		});
@@ -897,7 +1018,7 @@ export class SettingsSelectorComponent extends Container {
 			label: "Output padding",
 			description: localized(
 				"settings.output-padding",
-				"Horizontal padding for user messages, assistant messages, and thinking",
+				"Horizontal padding for messages, tool output, and command output",
 			),
 			currentValue: String(config.outputPad),
 			values: ["0", "1"],
@@ -978,6 +1099,9 @@ export class SettingsSelectorComponent extends Container {
 					case "transport":
 						callbacks.onTransportChange(newValue as Transport);
 						break;
+					case "share-destination":
+						callbacks.onSessionShareDestinationChange(newValue as SessionShareDestination);
+						break;
 					case "http-idle-timeout": {
 						const choice = HTTP_IDLE_TIMEOUT_CHOICES.find((item) => item.label === newValue);
 						if (choice) {
@@ -985,23 +1109,20 @@ export class SettingsSelectorComponent extends Container {
 						}
 						break;
 					}
+					case "cache-warming-mode":
+						callbacks.onCacheWarmingModeChange(newValue as CacheWarmingMode);
+						break;
 					case "hide-thinking":
 						callbacks.onHideThinkingBlockChange(newValue === "true");
 						break;
 					case "mermaid-rendering":
 						callbacks.onMermaidRenderingModeChange(newValue as MermaidRenderingMode);
 						break;
-					case "cache-miss-notices":
-						callbacks.onShowCacheMissNoticesChange(newValue === "true");
-						break;
 					case "collapse-changelog":
 						callbacks.onCollapseChangelogChange(newValue === "true");
 						break;
 					case "quiet-startup":
-						callbacks.onQuietStartupChange(newValue === "true");
-						break;
-					case "install-telemetry":
-						callbacks.onEnableInstallTelemetryChange(newValue === "true");
+						callbacks.onQuietStartupChange(newValue === "header" ? "header" : newValue === "true");
 						break;
 					case "default-project-trust": {
 						const defaultProjectTrust = DEFAULT_PROJECT_TRUST_BY_LABEL.get(newValue);
@@ -1044,6 +1165,12 @@ export class SettingsSelectorComponent extends Container {
 						break;
 					case "fullscreen-scrollbar":
 						callbacks.onFullscreenScrollbarChange(newValue as ScrollViewScrollbar);
+						break;
+					case "fullscreen-copy-on-select":
+						callbacks.onFullscreenCopyOnSelectChange(newValue === "true");
+						break;
+					case "fullscreen-wheel-scroll-lines":
+						callbacks.onFullscreenWheelScrollLinesChange(newValue === "auto" ? "auto" : parseInt(newValue, 10));
 						break;
 					case "theme":
 						callbacks.onThemeChange(newValue);

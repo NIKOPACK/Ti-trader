@@ -16,7 +16,7 @@ export function createProjectTrustContext(options: {
 		mode: options.mode === "interactive" ? "tui" : options.mode,
 		hasUI: options.hasUI,
 		ui: {
-			select: async (title, selectOptions) => {
+			select: async (title, selectOptions, opts) => {
 				if (!options.hasUI) {
 					return undefined;
 				}
@@ -27,10 +27,11 @@ export function createProjectTrustContext(options: {
 					options.settingsManager,
 					title,
 					selectOptions.map((option) => ({ label: option, value: option })),
+					opts?.blockedKind,
 					options.agentDir,
 				);
 			},
-			confirm: async (title, message) => {
+			confirm: async (title, message, opts) => {
 				if (!options.hasUI) {
 					return false;
 				}
@@ -45,18 +46,19 @@ export function createProjectTrustContext(options: {
 							{ label: "Yes", value: true },
 							{ label: "No", value: false },
 						],
+						opts?.blockedKind ?? "permission",
 						options.agentDir,
 					)) ?? false
 				);
 			},
-			input: async (title, placeholder) => {
+			input: async (title, placeholder, opts) => {
 				if (!options.hasUI) {
 					return undefined;
 				}
 				if (options.mode !== "interactive") {
 					return undefined;
 				}
-				return showStartupInput(options.settingsManager, title, placeholder, options.agentDir);
+				return showStartupInput(options.settingsManager, title, placeholder, opts?.blockedKind, options.agentDir);
 			},
 			notify: (message, type = "info") => {
 				if (options.mode !== "interactive") {

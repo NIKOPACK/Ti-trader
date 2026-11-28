@@ -25,6 +25,10 @@ function context(overrides: Partial<RenderContext> = {}): RenderContext {
 		expanded: false,
 		showImages: false,
 		isError: false,
+		durationMs: undefined,
+		outputPad: 1,
+		keyText,
+		keyHint: (keybinding, description) => `${keyText(keybinding)} ${description}`,
 		...overrides,
 	};
 }

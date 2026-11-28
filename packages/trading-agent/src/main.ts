@@ -61,19 +61,14 @@ function readPackageVersion(): string {
 const VERSION = readPackageVersion();
 const CHANGELOG_PATH = join(PACKAGE_DIR, "CHANGELOG.md");
 
-const TI_ATTRIBUTION = {
-	userAgent: `ti/${VERSION}`,
-	openRouter: {
-		referer: "https://github.com/NIKOPACK/Ti-trader",
-		title: "Ti",
-		categories: "cli-agent",
-	},
-	nvidiaBillingOrigin: "Ti",
-	cloudflareUserAgent: "ti-trader",
-	openCodeClient: "ti",
-	openaiCodexOriginator: "ti",
-	xaiOAuthReferrer: "ti",
+/** How Ti's model requests identify it: its own User-Agent and provider attribution headers. */
+const TI_CLIENT_IDENTITY = {
+	userAgent: { custom: `ti/${VERSION}` },
+	version: VERSION,
+	attribution: { name: "Ti", url: "https://github.com/NIKOPACK/Ti-trader", categories: ["cli-agent"] },
 };
+/** Name Ti introduces itself with during OAuth logins (OpenAI agent name hint, Codex originator, xAI referrer). */
+const TI_LOGIN_AGENT_NAME = "ti";
 
 /** Mirror pi's session-dir encoding, rooted at our own agent dir. */
 function getTradingSessionDir(cwd: string, agentDir: string): string {
@@ -149,7 +144,8 @@ export async function main(argv: string[]): Promise<void> {
 			modelRuntimeOptions: {
 				enableModelNetwork: false,
 			},
-			providerAttribution: TI_ATTRIBUTION,
+			clientIdentity: TI_CLIENT_IDENTITY,
+			loginAgentName: TI_LOGIN_AGENT_NAME,
 			resourceLoaderReloadOptions: shouldResolveProjectTrust
 				? {
 						resolveProjectTrust: async () => {
@@ -240,7 +236,6 @@ export async function main(argv: string[]): Promise<void> {
 			// the agent only gets the native trading tools.
 			noTools: "builtin",
 			customTools: createTradingTools(),
-			providerAttribution: TI_ATTRIBUTION,
 		});
 		uninstallResearchRuntime = installResearchRuntime(created.session, () =>
 			JSON.stringify(getTrading().getExecutionScope()),
@@ -279,8 +274,9 @@ export async function main(argv: string[]): Promise<void> {
 		allowUserBash: false,
 		ensureManagedTools: false,
 		checkForUpdates: false,
-		sendInstallTelemetry: false,
 		enableSessionShare: false,
+		// Ti's CLI has no --session flag, so pi's resume hint would not work.
+		showResumeCommand: false,
 		branding: {
 			appName: APP_NAME,
 			appTitle: APP_NAME,
