@@ -56,8 +56,6 @@ export interface PathFire {
 	price: number;
 }
 
-export type PriceLookup = { price: number } | { reason: string };
-
 export function isFinitePositive(value: number | undefined): value is number {
 	return value !== undefined && Number.isFinite(value) && value > 0;
 }
@@ -161,6 +159,21 @@ export function advanceCheckedAt(order: PaperOrder, checkedAt: number): void {
 }
 
 /**
+ * Fill price once a trigger is crossed. Consecutive candles are contiguous, so
+ * when the previous candle stayed on the safe side and this whole candle traded
+ * past the trigger, the market gapped and no trade happened at the trigger:
+ * the fill is the nearest traded price, the candle's high for a falling
+ * trigger and its low for a rising one. Anywhere else the path between
+ * observations is unknown and the fill is the trigger itself.
+ */
+function crossedTriggerPrice(trigger: number, path: PathSegment[], index: number, fallsToTrigger: boolean): number {
+	const seg = path[index];
+	const gapProven = index > 0 && !seg.tick && !path[index - 1].tick;
+	if (!gapProven) return trigger;
+	return fallsToTrigger ? Math.min(trigger, seg.high) : Math.max(trigger, seg.low);
+}
+
+/**
  * Walk an order along the market path and return where it fills.
  * Mutates trigger/trailing state (`triggered`, `trailingExtreme`) so
  * partial progress survives even when the order does not fill.
@@ -177,7 +190,7 @@ export function evaluatePath(order: PaperOrder, path: PathSegment[]): PathFire |
 			// candle's own high must not tighten the stop for its own low.
 			const level = trailingStopLevel(order.side, extreme, percent);
 			if ((order.side === "sell" && seg.low <= level) || (order.side === "buy" && seg.high >= level)) {
-				return { index, price: level };
+				return { index, price: crossedTriggerPrice(level, path, index, order.side === "sell") };
 			}
 			order.trailingExtreme = order.side === "sell" ? Math.max(extreme, seg.high) : Math.min(extreme, seg.low);
 			continue;
@@ -188,7 +201,7 @@ export function evaluatePath(order: PaperOrder, path: PathSegment[]): PathFire |
 			const fires = fallTo ? seg.low <= order.stopPrice : seg.high >= order.stopPrice;
 			if (!fires) continue;
 			if (order.type === "stop_market" || order.type === "take_profit_market") {
-				return { index, price: order.stopPrice };
+				return { index, price: crossedTriggerPrice(order.stopPrice, path, index, fallTo) };
 			}
 			// stop / take_profit: rest as a limit order. Within one candle the
 			// trigger-then-cross sequence is ambiguous, so the limit check

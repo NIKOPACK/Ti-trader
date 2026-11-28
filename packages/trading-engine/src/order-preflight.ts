@@ -43,6 +43,13 @@ function reject(message: string, uncertain = false): never {
 	throw new OrderPreflightError(message, uncertain);
 }
 
+/** Start a read now; its failure, even a synchronous throw, surfaces only where the result is checked. */
+function startRead<T>(read: () => Promise<T>): () => Promise<T> {
+	const pending = (async () => read())();
+	pending.catch(() => {});
+	return () => pending;
+}
+
 function marketMatches(market: MarketInfo, symbol: string, quote: string, futures: boolean): boolean {
 	return (
 		market.symbol === symbol &&
@@ -85,24 +92,24 @@ function exchangeAmount(
 	return { amount, unit: "contracts" };
 }
 
-function checkMarketLimits(plan: PreparedOrder, market: MarketInfo, futures: boolean): void {
+type ExchangeQuantity = { amount: number; unit: "base" | "contracts" };
+
+/** Validate the market and quantity; returns undefined when the exchange omits the quantity. */
+function checkMarketScope(plan: PreparedOrder, market: MarketInfo, futures: boolean): ExchangeQuantity | undefined {
 	if (market.active === false) reject(`Market ${plan.input.symbol} is inactive`);
 	if (!marketMatches(market, plan.input.symbol, plan.input.symbol.split("/")[1]?.split(":")[0] ?? "", futures)) {
 		reject("Returned market metadata does not match the requested symbol, quote currency or market family", true);
 	}
 	const orderCapability = evaluateOrderCapability({ ...plan.capabilityContext, marketInfo: market }, plan.input);
 	if (orderCapability.capability.status === "unsupported") reject(orderCapability.capability.reason);
-	if (orderCapability.omitExchangeQuantity) return;
+	if (orderCapability.omitExchangeQuantity) return undefined;
 	const amount = exchangeAmount(plan, market, futures);
-	const [first] = marketLimitViolations(market, amount, plan.notional);
+	const [first] = amountLimitViolations(market, amount);
 	if (first) reject(first);
+	return amount;
 }
 
-export function marketLimitViolations(
-	market: MarketInfo,
-	amount: { amount: number; unit: "base" | "contracts" } | undefined,
-	notional: number,
-): string[] {
+function amountLimitViolations(market: MarketInfo, amount: ExchangeQuantity | undefined): string[] {
 	const violations: string[] = [];
 	const minAmount = market.minAmount ?? market.limits?.amount?.min;
 	const maxAmount = market.limits?.amount?.max;
@@ -112,6 +119,19 @@ export function marketLimitViolations(
 	if (amount !== undefined && maxAmount !== undefined && amount.amount > maxAmount) {
 		violations.push(`Exchange amount ${amount.amount} ${amount.unit} exceeds market maximum ${maxAmount}`);
 	}
+	return violations;
+}
+
+export function marketLimitViolations(
+	market: MarketInfo,
+	amount: ExchangeQuantity | undefined,
+	notional: number,
+): string[] {
+	return [...amountLimitViolations(market, amount), ...notionalLimitViolations(market, notional)];
+}
+
+function notionalLimitViolations(market: MarketInfo, notional: number): string[] {
+	const violations: string[] = [];
 	if (market.minNotional !== undefined && notional < market.minNotional) {
 		violations.push(`Estimated notional ${notional} is below market minimum ${market.minNotional}`);
 	}
@@ -140,6 +160,7 @@ function checkBalance(
 	futures: boolean,
 	marketType: MarketType,
 	getEffectiveLeverage: (symbol: string) => number,
+	notional: number,
 	feeRate?: number,
 ): void {
 	const asset = requiredBalance(plan, quote, futures, marketType);
@@ -148,25 +169,26 @@ function checkBalance(
 	if (balance === undefined || !Number.isFinite(balance.free)) {
 		reject(`No finite free ${asset} balance was returned during order preflight`, true);
 	}
-	let required = plan.side === "sell" && !futures ? plan.amount : plan.notional;
+	// `notional` is valued at the revalidated price, which is what the exchange will charge.
+	let required = plan.side === "sell" && !futures ? plan.amount : notional;
 	if (!futures && plan.side === "buy" && feeRate !== undefined) {
 		// A known taker fee is charged on top of a spot buy; sells pay it from the proceeds.
 		if (!Number.isFinite(feeRate) || feeRate < 0 || feeRate >= 1) {
 			reject("Taker fee rate is unavailable during order preflight", true);
 		}
-		required += plan.notional * feeRate;
+		required += notional * feeRate;
 	}
 	if (futures) {
 		const leverage = getEffectiveLeverage(plan.input.symbol);
 		if (!Number.isFinite(leverage) || leverage < 1) {
 			reject("Effective futures leverage is unavailable during order preflight", true);
 		}
-		required = plan.notional / leverage;
+		required = notional / leverage;
 		if (feeRate !== undefined) {
 			if (!Number.isFinite(feeRate) || feeRate < 0 || feeRate >= 1) {
 				reject("Taker fee rate is unavailable during order preflight", true);
 			}
-			required += plan.notional * feeRate;
+			required += notional * feeRate;
 		}
 	}
 	if (required - balance.free > Number.EPSILON * Math.max(1, required, Math.abs(balance.free)) * 8)
@@ -276,15 +298,24 @@ function validateTrigger(plan: PreparedOrder, ticker: Ticker): void {
 	if (!valid) reject(`Current price ${currentPrice} invalidates the confirmed ${type} trigger ${stopPrice}`);
 }
 
+function hasDynamicReference(plan: PreparedOrder): boolean {
+	return ["ask", "bid", "last"].includes(plan.referencePriceSource);
+}
+
+function needsTickerRevalidation(plan: PreparedOrder): boolean {
+	return (
+		hasDynamicReference(plan) ||
+		["stop", "stop_market", "take_profit", "take_profit_market"].includes(plan.input.type) ||
+		(plan.input.type === "trailing_stop_market" && plan.input.stopPrice !== undefined)
+	);
+}
+
 async function revalidateOrderPrice(
 	plan: PreparedOrder,
 	getTicker: (symbol: string) => Promise<Ticker>,
 ): Promise<number> {
-	const dynamicReference = ["ask", "bid", "last"].includes(plan.referencePriceSource);
-	const triggerOrder =
-		["stop", "stop_market", "take_profit", "take_profit_market"].includes(plan.input.type) ||
-		(plan.input.type === "trailing_stop_market" && plan.input.stopPrice !== undefined);
-	if (!dynamicReference && !triggerOrder) return plan.referencePrice;
+	const dynamicReference = hasDynamicReference(plan);
+	if (!needsTickerRevalidation(plan)) return plan.referencePrice;
 
 	const ticker = await loadTicker(plan.input.symbol, getTicker);
 	validateTrigger(plan, ticker);
@@ -357,35 +388,47 @@ export async function preflightOrder(
 		feeRate?: number;
 	},
 ): Promise<OrderPreflightResult> {
-	const futures = isFuturesSymbol(plan.input.symbol, dependencies.quoteCurrency);
+	const symbol = plan.input.symbol;
+	const futures = isFuturesSymbol(symbol, dependencies.quoteCurrency);
+	// Independent reads start together; the checks below still run, and fail, in order.
+	const readMarket = startRead(() => dependencies.getMarketInfo(symbol));
+	const readTicker = needsTickerRevalidation(plan) ? startRead(() => dependencies.getTicker(symbol)) : undefined;
+	const readPositions = plan.reducingPosition ? startRead(() => dependencies.getPositions()) : undefined;
+	const balanceAsset = requiredBalance(plan, dependencies.quoteCurrency, futures, dependencies.marketType);
+	const readBalances = balanceAsset !== undefined ? startRead(() => dependencies.getBalances()) : undefined;
 	let market: MarketInfo;
 	try {
-		market = await dependencies.getMarketInfo(plan.input.symbol);
+		market = await readMarket();
 	} catch (error) {
 		reject(`Market metadata unavailable during order preflight: ${errorMessage(error)}`, true);
 	}
-	checkMarketLimits(plan, market, futures);
-	const referencePrice = await revalidateOrderPrice(plan, dependencies.getTicker);
-	const closeNotional = await revalidateReducingPosition(plan, dependencies.getPositions);
-	let balances: Balance[];
-	try {
-		balances = await dependencies.getBalances();
-	} catch (error) {
-		reject(`Balances unavailable during order preflight: ${errorMessage(error)}`, true);
+	const exchangeQuantity = checkMarketScope(plan, market, futures);
+	const referencePrice = await revalidateOrderPrice(plan, readTicker ?? dependencies.getTicker);
+	const closeNotional = await revalidateReducingPosition(plan, readPositions ?? dependencies.getPositions);
+	const notional = closeNotional ?? (hasDynamicReference(plan) ? plan.amount * referencePrice : plan.notional);
+	if (exchangeQuantity !== undefined) {
+		const [first] = notionalLimitViolations(market, notional);
+		if (first) reject(first);
 	}
-	checkBalance(
-		plan,
-		balances,
-		dependencies.quoteCurrency,
-		futures,
-		dependencies.marketType,
-		dependencies.getEffectiveLeverage,
-		dependencies.feeRate,
-	);
+	if (readBalances) {
+		let balances: Balance[];
+		try {
+			balances = await readBalances();
+		} catch (error) {
+			reject(`Balances unavailable during order preflight: ${errorMessage(error)}`, true);
+		}
+		checkBalance(
+			plan,
+			balances,
+			dependencies.quoteCurrency,
+			futures,
+			dependencies.marketType,
+			dependencies.getEffectiveLeverage,
+			notional,
+			dependencies.feeRate,
+		);
+	}
 	const evaluated = evaluateOrderCapability({ ...plan.capabilityContext, marketInfo: market }, plan.input);
-	const notional =
-		closeNotional ??
-		(["ask", "bid", "last"].includes(plan.referencePriceSource) ? plan.amount * referencePrice : plan.notional);
 	return {
 		warnings: evaluated.capability.status === "unknown" ? [evaluated.capability.reason] : [],
 		evidence: confirmationEvidence(market, referencePrice, plan.amount, notional, notional),

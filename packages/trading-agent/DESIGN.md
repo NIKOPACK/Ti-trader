@@ -241,13 +241,13 @@ packages/trading-engine/src/
 用**真实公共行情**（无钥匙 ccxt 实例）驱动一个本地虚拟账户：
 
 - **初始资金**：`paper.startQuote`（默认 10,000 quote）。
-- **市价单**：以最新成交价立即成交，扣手续费 `feeRate`（默认 0.1%，买卖双向）。
+- **市价单**：买单按卖一价、卖单按买一价立即成交（交易所未提供盘口报价时退回最新成交价），扣手续费 `feeRate`（默认 0.1%，买卖双向）。
 - **限价单**：下单时预冻结资金/持仓（防止并发超支）；**懒撮合**——每次账户读取操作（balance/positions/orders）检查最新价是否穿越限价，穿越即以限价成交。Paper 合约挂单走同一套路径，开仓冻结保证金，减仓锁仓位。
 - **成本与盈亏**：买入按"数量+费用"计入加权平均成本；卖出按先进成本计算已实现盈亏（累计 `realizedPnl`），持仓显示浮动盈亏。
 - **持久化**：`~/.ti-trader/agent/paper/<exchange>-<QUOTE>.json`，进程重启不丢失。
 - **余额校验**：不足时抛出与真实交易所语义一致的错误（`Insufficient USDT: need X, have Y (paper account)`），让 agent 在模拟中就能学会处理资金约束。
 
-有意简化（v1）：无部分成交、无滑点、无盘口深度模拟、不支持全历史回放。
+有意简化：无部分成交、无盘口深度冲击、不支持全历史回放。点差由市价单按买一/卖一成交承担；跳空只在相邻 K 线证实时计入触发单成交价（见下文条件单）。
 
 ---
 
@@ -412,7 +412,7 @@ npm --prefix packages/trading-agent run smoke   # 运行时检查 + 模拟盘 E2
 
 ccxt client 仅在 Binance USDⓈ-M 模式设置 `options.defaultType = "swap"`，并使用 ccxt `fetchPositions`、`fetchFundingRate`、`setLeverage`、`setMarginMode` 和 `createOrder` 参数映射 Binance 的 `/fapi/v1/order`、`/fapi/v1/leverage`、`/fapi/v1/marginType` 等接口。
 
-Paper client 使用独立的 futures 账户和报价币保证金，不把现货余额伪装成合约保证金；限价和条件单与 Paper spot 一样按公开行情懒撮合，不模拟资金费率扣款、滑点、部分成交或交易所特定强平。
+Paper client 使用独立的 futures 账户和报价币保证金，不把现货余额伪装成合约保证金；限价和条件单与 Paper spot 一样按公开行情懒撮合，不模拟资金费率扣款、盘口深度、部分成交或交易所特定强平。
 
 ### 安全边界
 
@@ -425,11 +425,11 @@ Paper client 使用独立的 futures 账户和报价币保证金，不把现货�
 
 ## 13.5 止盈止损与移动止损
 
-条件单能力按市场模式区分：Paper spot 与 Paper futures 支持五种条件单类型；live spot/futures 是否支持这些类型取决于 ccxt 适配器及具体交易所。五种类型为：`stop`、`stop_market`（止损：价格向不利方向触及 `stopPrice`）、`take_profit`、`take_profit_market`（止盈：价格向有利方向触及 `stopPrice`）、`trailing_stop_market`（`trailingPercent` 百分比回撤移动止损）。带 `_market` 后缀的类型触发即按触发价成交；`stop`/`take_profit` 触发后转为 `price` 限价单继续挂单。下单时触发条件已满足会被拒绝（对齐交易所「would immediately trigger」行为）。Paper futures 不支持 OCO，保护单应使用 `reduceOnly`。
+条件单能力按市场模式区分：Paper spot 与 Paper futures 支持五种条件单类型；live spot/futures 是否支持这些类型取决于 ccxt 适配器及具体交易所。五种类型为：`stop`、`stop_market`（止损：价格向不利方向触及 `stopPrice`）、`take_profit`、`take_profit_market`（止盈：价格向有利方向触及 `stopPrice`）、`trailing_stop_market`（`trailingPercent` 百分比回撤移动止损）。带 `_market` 后缀的类型触发即按触发价成交（Paper 遇到证实的跳空时按越过后的第一个成交价，见下文）；`stop`/`take_profit` 触发后转为 `price` 限价单继续挂单。下单时触发条件已满足会被拒绝（对齐交易所「would immediately trigger」行为）。Paper futures 不支持 OCO，保护单应使用 `reduceOnly`。
 
 **Paper 撮合**：Paper 现货和合约的所有挂单在每次账户读取时懒惰结算。
 
-Paper 触发单按触发价成交、限价单按限价成交（与真实滑点相比略乐观，但确定性强且与资金预留一致）。现货资金预留按最坏成交价计算：买入触发单按 `stopPrice`（或限价）冻结含手续费的报价币；移动止损买单按下单时刻的止损位（trough 只会下移，故为上界）冻结。合约开仓挂单按预留价冻结保证金加手续费；`reduceOnly`/`closePosition` 不额外冻结保证金，但会锁住对应仓位数量，仓位被市价平掉或强平后自动撤销。移动止损用 `trailingExtreme` 持久化跟踪峰值/谷值：每次结算先用 ticker 采样；两次读取间隔超过 2 分钟时按间隔选择 1m/15m/1h K 线回填，逐根 K 线「先用之前的极值判定触发、再用本根 K 线更新极值」，避免同根 K 线先创高后触发的次序歧义。`lastCheckedAt` 每次结算推进，保证回填窗口不重叠、不会用乱序数据误触发。
+Paper 限价单按限价成交。触发单在价格连续穿越时按触发价成交；只有相邻两根 K 线证实了跳空（前一根没有触及触发价、后一根整根越过）时，才按后一根 K 线最接近触发价的成交价成交：下破取最高价，上破取最低价。两次读取之间只有 ticker 采样时路径未知，仍按触发价成交，不把采样间隔当作跳空。跳空使买入触发单成本超出预留且可用报价币不足时，订单按交易所拒单处理为取消、不成交，不会让后续账户读取失败。现货资金预留：买入触发单按 `stopPrice`（或限价）冻结含手续费的报价币，跳空超出部分在成交时从可用余额补足；移动止损买单按下单时刻的止损位（trough 只会下移，故为上界）冻结。合约开仓挂单按预留价冻结保证金加手续费；`reduceOnly`/`closePosition` 不额外冻结保证金，但会锁住对应仓位数量，仓位被市价平掉或强平后自动撤销。移动止损用 `trailingExtreme` 持久化跟踪峰值/谷值：每次结算先用 ticker 采样；两次读取间隔超过 2 分钟时按间隔选择 1m/15m/1h K 线回填，逐根 K 线「先用之前的极值判定触发、再用本根 K 线更新极值」，避免同根 K 线先创高后触发的次序歧义。`lastCheckedAt` 每次结算推进，保证回填窗口不重叠、不会用乱序数据误触发。
 
 **Live 映射**：不把 Binance 风格类型名直接传给交易所，而是映射到 ccxt 统一契约——执行类型 market/limit + `stopLossPrice`/`takeProfitPrice`/`trailingPercent`（可选 `trailingTriggerPrice` 激活价），由 ccxt 翻译为各交易所参数（Binance `STOP_LOSS`/`TRAILING_STOP_MARKET`/callbackRate，OKX 条件单/`move_order_stop`/callbackRatio 等）。OKX 类交易所把算法单放在独立端点：`getOpenOrders` 会 best-effort 追加 `{trigger: true}`、`{trailing: true}` 查询并按订单 id 去重合并；`cancelOrder` 失败时自动带同样参数重试。交易所不支持的类型会以其原始错误拒单。
 

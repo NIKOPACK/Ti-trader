@@ -83,7 +83,7 @@ State lives in `~/.ti-trader/agent/` (`trading.json`, `keys.json`, sessions); Pi
 
 ## Honest limits
 
-- Paper futures simulates market, limit, stop, take-profit and trailing orders. It does not support OCO and does not simulate funding, slippage, partial fills, or exchange-specific liquidation. Spot paper also supports OCO.
+- Paper futures simulates market, limit, stop, take-profit and trailing orders. Paper market orders fill at the quoted ask (buy) or bid (sell), and a stop the market gaps through fills at the first traded price beyond it. Paper futures does not support OCO and Paper does not simulate funding, order-book depth, partial fills, or exchange-specific liquidation. Spot paper also supports OCO.
 - `get_trading_capabilities` returns `supported`, `unsupported` or `unknown`. `unknown` is not “probably fine”.
 - Missing bid/ask, funding, or open interest comes back as `null` plus `warnings`, never as `0`.
 - Optional research extensions (`web-search`, `zhihu-research`, `market-research`, `subagent`, `freqtrade`) load only when their env is set or you pass `--extension`. They cannot submit orders.

@@ -19,7 +19,8 @@ import {
 	toTicker,
 } from "./ccxt-map.ts";
 import { amountStepFromCcxtPrecision } from "./ccxt-precision.ts";
-import { getSpotCostBasis } from "./ccxt-spot-cost-basis.ts";
+import { fetchLastPrices, type PriceLookup } from "./ccxt-prices.ts";
+import { fetchSpotCostBasis, type SpotCostBasis, withUnrealizedPnl } from "./ccxt-spot-cost-basis.ts";
 import type { ExchangeCredentials, FuturesMarginType, FuturesPositionMode, MarketType } from "./client-types.ts";
 import { contractSizeForMarket } from "./contract-size.ts";
 import { errorMessage } from "./error-message.ts";
@@ -44,6 +45,12 @@ import {
 	timeframeDurationMs,
 } from "./types.ts";
 import { type LiveVenueProfile, resolveLiveVenue } from "./venues/index.ts";
+
+/**
+ * A trade-derived spot cost basis is reused for this long while the held
+ * amount is unchanged; own submissions invalidate it immediately.
+ */
+const SPOT_COST_BASIS_TTL_MS = 60_000;
 
 /** Marks the point where an order request may reach the exchange. */
 interface SubmissionStage {
@@ -83,6 +90,7 @@ export class CcxtExchangeClient implements ExchangeClient {
 	private readonly marginTypeBySymbol = new Map<string, FuturesMarginType>();
 	private readonly knownSymbols = new Set<string>();
 	private readonly knownOrderListIds = new Set<string>();
+	private readonly spotCostBases = new Map<string, { total: number; observedAt: number; basis: SpotCostBasis }>();
 
 	private contractSizeForSymbol(symbol: string): number {
 		if (!this.marketsLoaded) throw new Error("Exchange markets are not loaded; cannot resolve contractSize");
@@ -380,6 +388,12 @@ export class CcxtExchangeClient implements ExchangeClient {
 	}
 
 	async getBalances(): Promise<Balance[]> {
+		return (await this.valuedBalances()).balances;
+	}
+
+	/** Balances valued in the quote currency through one batched price read. */
+	private async valuedBalances(): Promise<{ balances: Balance[]; prices: Map<string, PriceLookup> }> {
+		await this.ensureMarketsLoaded();
 		const balance = await this.exchange.fetchBalance();
 		// ccxt types Balances as Dictionary<Balance>; at runtime .free/.used/.total
 		// are per-currency dictionaries, so cast them back.
@@ -404,16 +418,23 @@ export class CcxtExchangeClient implements ExchangeClient {
 					? reportedTotal
 					: (free !== undefined && Number.isFinite(free) ? free : 0) +
 						(used !== undefined && Number.isFinite(used) ? used : 0);
-			const b: Balance = {
+			result.push({
 				asset,
 				free: free !== undefined && Number.isFinite(free) ? free : 0,
 				used: used !== undefined && Number.isFinite(used) ? used : 0,
 				total,
-			};
-			b.quoteValue = await this.estimateQuoteValue(asset, total);
-			result.push(b);
+			});
 		}
-		return result;
+		const prices = await fetchLastPrices(
+			this.exchange,
+			result.filter((b) => b.asset !== this.quoteCurrency).map((b) => `${b.asset}/${this.quoteCurrency}`),
+		);
+		for (const b of result) {
+			const lookup = b.asset === this.quoteCurrency ? { price: 1 } : prices.get(`${b.asset}/${this.quoteCurrency}`);
+			const quoteValue = lookup && "price" in lookup ? b.total * lookup.price : undefined;
+			b.quoteValue = quoteValue !== undefined && Number.isFinite(quoteValue) ? quoteValue : undefined;
+		}
+		return { balances: result, prices };
 	}
 
 	async getPositions(): Promise<Position[]> {
@@ -536,23 +557,45 @@ export class CcxtExchangeClient implements ExchangeClient {
 				];
 			});
 		}
-		const balances = await this.getBalances();
-		const positions: Position[] = [];
-		for (const b of balances) {
-			if (b.asset === this.quoteCurrency || (b.quoteValue !== undefined && b.quoteValue <= 1)) continue;
-			const symbol = `${b.asset}/${this.quoteCurrency}`;
-			this.knownSymbols.add(symbol);
-			const basis = await getSpotCostBasis(this.exchange, symbol, b.total, this.quoteCurrency);
-			const valuation =
-				b.quoteValue !== undefined && Number.isFinite(b.quoteValue)
-					? { valuationStatus: "complete" as const }
-					: {
-							valuationStatus: "unavailable" as const,
-							valuationReason: `Quote valuation for ${symbol} is unavailable`,
-						};
-			positions.push({ symbol, asset: b.asset, amount: b.total, quoteValue: b.quoteValue, ...basis, ...valuation });
-		}
-		return positions;
+		const { balances, prices } = await this.valuedBalances();
+		const held = balances.filter(
+			(b) => b.asset !== this.quoteCurrency && !(b.quoteValue !== undefined && b.quoteValue <= 1),
+		);
+		return Promise.all(
+			held.map(async (b): Promise<Position> => {
+				const symbol = `${b.asset}/${this.quoteCurrency}`;
+				this.knownSymbols.add(symbol);
+				const lookup = prices.get(symbol);
+				const basis = withUnrealizedPnl(
+					await this.spotCostBasis(symbol, b.total),
+					b.total,
+					lookup && "price" in lookup ? lookup.price : undefined,
+				);
+				const valuation =
+					b.quoteValue !== undefined && Number.isFinite(b.quoteValue)
+						? { valuationStatus: "complete" as const }
+						: {
+								valuationStatus: "unavailable" as const,
+								valuationReason: `Quote valuation for ${symbol} is unavailable`,
+							};
+				return { symbol, asset: b.asset, amount: b.total, quoteValue: b.quoteValue, ...basis, ...valuation };
+			}),
+		);
+	}
+
+	/**
+	 * Trade history only changes the cost basis when the held amount changes or
+	 * this client submits an order, so an unchanged holding reuses its last
+	 * complete reconstruction instead of re-reading up to 1000 trades.
+	 */
+	private async spotCostBasis(symbol: string, total: number): Promise<SpotCostBasis> {
+		const cached = this.spotCostBases.get(symbol);
+		const now = Date.now();
+		if (cached && cached.total === total && now - cached.observedAt < SPOT_COST_BASIS_TTL_MS) return cached.basis;
+		const basis = await fetchSpotCostBasis(this.exchange, symbol, total, this.quoteCurrency);
+		if (basis.costBasisStatus === "complete") this.spotCostBases.set(symbol, { total, observedAt: now, basis });
+		else this.spotCostBases.delete(symbol);
+		return basis;
 	}
 
 	/**
@@ -584,13 +627,18 @@ export class CcxtExchangeClient implements ExchangeClient {
 		const merged = new Map<string, Order>();
 		if (symbol) await this.ensureMarket(symbol);
 		else await this.ensureMarketsLoaded();
-		const orders = await this.exchange.fetchOpenOrders(symbol);
+		// The venue's order families are independent reads; merge them in a fixed order.
+		const [orders, ...algoBatches] = await Promise.all([
+			this.exchange.fetchOpenOrders(symbol),
+			...this.venue
+				.extraOrderListParams(this.marketType)
+				.open.map((params) => this.exchange.fetchOpenOrders(symbol, undefined, undefined, params)),
+		]);
 		for (const o of orders) {
 			this.knownSymbols.add(requireCcxtString(o.symbol, "order symbol"));
 			merged.set(orderKey(o), this.toDomainOrder(o));
 		}
-		for (const params of this.venue.extraOrderListParams(this.marketType).open) {
-			const algoOrders = await this.exchange.fetchOpenOrders(symbol, undefined, undefined, params);
+		for (const algoOrders of algoBatches) {
 			for (const o of algoOrders) {
 				this.knownSymbols.add(requireCcxtString(o.symbol, "order symbol"));
 				const key = orderKey(o);
@@ -768,6 +816,7 @@ export class CcxtExchangeClient implements ExchangeClient {
 	}
 
 	async placeOrder(input: PlaceOrderInput): Promise<PlaceOrderResult> {
+		this.spotCostBases.clear();
 		return rejectBeforeSend((stage) => this.sendOrder(input, stage));
 	}
 
@@ -1029,6 +1078,7 @@ export class CcxtExchangeClient implements ExchangeClient {
 	}
 
 	async placeOcoOrder(input: PlaceOcoOrderInput): Promise<PlaceOcoOrderResult> {
+		this.spotCostBases.clear();
 		return rejectBeforeSend((stage) => this.sendOcoOrder(input, stage));
 	}
 
@@ -1304,17 +1354,5 @@ export class CcxtExchangeClient implements ExchangeClient {
 		if (this.marketType === "usdm-futures") contractSizeForMarket(market);
 		this.knownSymbols.add(symbol);
 		return market;
-	}
-
-	private async estimateQuoteValue(asset: string, amount: number): Promise<number | undefined> {
-		if (asset === this.quoteCurrency) return amount;
-		try {
-			const ticker = await this.exchange.fetchTicker(`${asset}/${this.quoteCurrency}`);
-			if (ticker.last === undefined || !Number.isFinite(ticker.last) || ticker.last <= 0) return undefined;
-			const quoteValue = amount * ticker.last;
-			return Number.isFinite(quoteValue) ? quoteValue : undefined;
-		} catch {
-			return undefined;
-		}
 	}
 }

@@ -11,6 +11,7 @@ import type { OrderIntent, PreparedOrder } from "./order-plan.ts";
 import { OrderPreparationError } from "./order-plan.ts";
 import { confirmationSnapshotChanged } from "./order-preflight.ts";
 import {
+	type Balance,
 	type ExchangeClient,
 	type Order,
 	type Position,
@@ -60,6 +61,9 @@ function stateStore() {
 		state: () => state,
 	};
 }
+
+/** Spot exposure is valued from balances; a quote-only account holds no exposure. */
+const quoteOnlyBalance: Balance = { asset: "USDT", free: 100_000, used: 0, total: 100_000, quoteValue: 100_000 };
 
 function client(overrides: Partial<ExchangeClient> = {}): ExchangeClient {
 	const ticker: Ticker = { symbol: "BTC/USDT", timestamp: 1, last: 100 };
@@ -425,7 +429,7 @@ describe("TradingEngine identity and reservations", () => {
 		expect(live.risk.usage()).toMatchObject({ used: 0, reserved: 0 });
 		const capped = new TradingEngine(
 			{ ...config, mode: "live", risk: { ...config.risk, maxOpenNotional: 1_000 } },
-			client({ mode: "live", placeOrder }),
+			client({ mode: "live", placeOrder, getBalances: async () => [quoteOnlyBalance] }),
 			stateStore(),
 		);
 		await expect(
@@ -1423,6 +1427,7 @@ describe("TradingEngine identity and reservations", () => {
 		const exchange = client({
 			id: "okx",
 			mode: "live",
+			getBalances: async () => [quoteOnlyBalance],
 			placeOrder: async () => ({ order: partial }),
 			placeOcoOrder: async (input) => ({ orders: [{ ...partial, clientOrderId: input.listClientOrderId }] }),
 		});
@@ -2236,9 +2241,10 @@ describe("TradingEngine operator ceilings", () => {
 	});
 
 	it("caps gross open exposure including pending entries and fails closed on unknown valuation", async () => {
-		let positions: Position[] = [{ symbol: "SOL/USDT", asset: "SOL", amount: 10, quoteValue: 200 }];
+		const btc: Balance = { asset: "BTC", free: 1, used: 0, total: 1, quoteValue: 100 };
+		let sol: Balance = { asset: "SOL", free: 10, used: 0, total: 10, quoteValue: 100 };
 		const exchange = client({
-			getPositions: async () => positions,
+			getBalances: async () => [quoteOnlyBalance, btc, sol],
 			getOpenOrders: async () => [
 				openOrder("eth-buy", "ETH/USDT", "buy", 2, 50),
 				openOrder("sol-sell", "SOL/USDT", "sell", 10, 20),
@@ -2251,13 +2257,13 @@ describe("TradingEngine operator ceilings", () => {
 			stateStore(),
 		);
 
-		// 200 held + 100 pending buy + 200 new = 500; the pending spot sell adds nothing.
+		// 200 held + 100 pending buy + 200 new = 500; the quote balance and pending spot sell add nothing.
 		await trading.placeOrder(await trading.prepareOrder("buy", { symbol: "BTC/USDT", type: "market", amount: 2 }));
 		expect(submit).toHaveBeenCalledTimes(1);
 		await expect(
 			trading.placeOrder(await trading.prepareOrder("buy", { symbol: "BTC/USDT", type: "market", amount: 2.01 })),
 		).rejects.toThrow(/exceeds risk\.maxOpenNotional 500/);
-		positions = [{ symbol: "SOL/USDT", asset: "SOL", amount: 10 }];
+		sol = { asset: "SOL", free: 10, used: 0, total: 10 };
 		await expect(
 			trading.placeOrder(await trading.prepareOrder("buy", { symbol: "BTC/USDT", type: "market", amount: 1 })),
 		).rejects.toThrow(/Open exposure cannot be valued: SOL\/USDT/);
@@ -2269,7 +2275,7 @@ describe("TradingEngine operator ceilings", () => {
 
 	it("checks OCO buys against the cap at their worst-case notional", async () => {
 		const exchange = client({
-			getPositions: async () => [{ symbol: "SOL/USDT", asset: "SOL", amount: 10, quoteValue: 400 }],
+			getBalances: async () => [quoteOnlyBalance, { asset: "SOL", free: 10, used: 0, total: 10, quoteValue: 400 }],
 		});
 		const submitOco = vi.spyOn(exchange, "placeOcoOrder");
 		const trading = new TradingEngine(
@@ -2290,8 +2296,8 @@ describe("TradingEngine operator ceilings", () => {
 	});
 
 	it("re-checks open exposure after confirmation", async () => {
-		let positions: Position[] = [];
-		const exchange = client({ getPositions: async () => positions });
+		let balances: Balance[] = [quoteOnlyBalance];
+		const exchange = client({ getBalances: async () => balances });
 		const submit = vi.spyOn(exchange, "placeOrder");
 		const trading = new TradingEngine(
 			{ ...config, risk: { ...config.risk, maxOpenNotional: 500 } },
@@ -2301,12 +2307,112 @@ describe("TradingEngine operator ceilings", () => {
 		const plan = await trading.prepareOrder("buy", { symbol: "BTC/USDT", type: "market", amount: 2 });
 		const confirm = async () => {
 			// Another order fills while the operator reviews this one.
-			positions = [{ symbol: "ETH/USDT", asset: "ETH", amount: 4, quoteValue: 400 }];
+			balances = [quoteOnlyBalance, { asset: "ETH", free: 4, used: 0, total: 4, quoteValue: 400 }];
 			return true;
 		};
 
 		await expect(trading.placeOrder(plan, { confirm })).rejects.toThrow(/exceeds risk\.maxOpenNotional 500/);
 		expect(submit).not.toHaveBeenCalled();
 		expect(trading.risk.usage()).toMatchObject({ used: 0, reserved: 0 });
+	});
+
+	it("values spot exposure from the shared balances read without a positions scan", async () => {
+		const getBalances = vi.fn(
+			async (): Promise<Balance[]> => [
+				quoteOnlyBalance,
+				{ asset: "SOL", free: 10, used: 0, total: 10, quoteValue: 200 },
+			],
+		);
+		const getPositions = vi.fn(async (): Promise<Position[]> => []);
+		const getOpenOrders = vi.fn(async (): Promise<Order[]> => []);
+		const trading = new TradingEngine(
+			{ ...config, risk: { ...config.risk, maxOpenNotional: 500 } },
+			client({ getBalances, getPositions, getOpenOrders }),
+			stateStore(),
+		);
+
+		await trading.placeOrder(await trading.prepareOrder("buy", { symbol: "BTC/USDT", type: "market", amount: 1 }));
+
+		// One preflight pass: a single balances read serves the funds check and the exposure cap.
+		expect(getBalances).toHaveBeenCalledTimes(1);
+		expect(getOpenOrders).toHaveBeenCalledTimes(1);
+		expect(getPositions).not.toHaveBeenCalled();
+	});
+
+	it("reads futures positions once for the reduction checks of one preflight", async () => {
+		const getPositions = vi.fn(
+			async (): Promise<Position[]> => [{ symbol, asset: "BTC", amount: 1, positionSide: "LONG", quoteValue: 100 }],
+		);
+		const trading = new TradingEngine(futuresConfig, client({ ...futuresMarket, getPositions }), stateStore());
+		const plan = await trading.prepareOrder("sell", { symbol, type: "market", amount: 1, reduceOnly: true });
+		getPositions.mockClear();
+
+		await trading.placeOrder(plan);
+
+		expect(getPositions).toHaveBeenCalledTimes(1);
+	});
+});
+
+describe("TradingEngine order preflight", () => {
+	it("starts the ticker and balances reads of one preflight together", async () => {
+		let tickerPending = false;
+		let balancesStartedDuringTicker = false;
+		const exchange = client({
+			getTicker: async (symbol) => {
+				tickerPending = true;
+				await new Promise((resolve) => setTimeout(resolve, 5));
+				tickerPending = false;
+				return { symbol, timestamp: 1, last: 100 };
+			},
+			getBalances: async () => {
+				balancesStartedDuringTicker ||= tickerPending;
+				return [quoteOnlyBalance];
+			},
+		});
+		const trading = new TradingEngine(config, exchange, stateStore());
+
+		await trading.placeOrder(await trading.prepareOrder("buy", { symbol: "BTC/USDT", type: "market", amount: 1 }));
+
+		expect(balancesStartedDuringTicker).toBe(true);
+	});
+
+	it("checks funds against the revalidated price, not the prepared quote", async () => {
+		let ask = 100;
+		const exchange = client({
+			getTicker: async (symbol) => ({ symbol, timestamp: 1, last: ask, ask }),
+			getBalances: async () => [{ asset: "USDT", free: 100.5, used: 0, total: 100.5, quoteValue: 100.5 }],
+		});
+		const submit = vi.spyOn(exchange, "placeOrder");
+		const trading = new TradingEngine(config, exchange, stateStore());
+		const plan = await trading.prepareOrder("buy", { symbol: "BTC/USDT", type: "market", amount: 1 });
+		// +0.8% stays inside the requote tolerance but no longer fits the free balance.
+		ask = 100.8;
+
+		await expect(trading.placeOrder(plan)).rejects.toThrow(/Insufficient available USDT: need 100\.8, have 100\.5/);
+		expect(submit).not.toHaveBeenCalled();
+		expect(trading.risk.usage()).toMatchObject({ used: 0, reserved: 0 });
+	});
+
+	it("checks the market minimum notional against the revalidated price", async () => {
+		let ask = 100.5;
+		const exchange = client({
+			getTicker: async (symbol) => ({ symbol, timestamp: 1, last: ask, ask }),
+			getMarketInfo: async () => ({
+				symbol: "BTC/USDT",
+				base: "BTC",
+				quote: "USDT",
+				marketType: "spot",
+				contract: false,
+				active: true,
+				minNotional: 100,
+			}),
+		});
+		const submit = vi.spyOn(exchange, "placeOrder");
+		const trading = new TradingEngine(config, exchange, stateStore());
+		const plan = await trading.prepareOrder("buy", { symbol: "BTC/USDT", type: "market", amount: 1 });
+		ask = 99.6;
+
+		await expect(trading.placeOrder(plan)).rejects.toThrow(/Estimated notional 99\.6 is below market minimum 100/);
+		expect(submit).not.toHaveBeenCalled();
 	});
 });

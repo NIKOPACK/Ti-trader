@@ -83,7 +83,7 @@ ti --autonomous status      # 显式启用的 Paper 自主运行时（需独立�
 
 ## 先说清楚的边界
 
-- Paper 合约模拟市价、限价、止损、止盈和移动止损。不支持 OCO，也不模拟资金费率、滑点、部分成交或交易所特定强平。Paper 现货另外支持 OCO。
+- Paper 合约模拟市价、限价、止损、止盈和移动止损。Paper 市价单买入按卖一价、卖出按买一价成交，行情跳空越过的止损按越过后的第一个成交价成交。Paper 合约不支持 OCO；Paper 不模拟资金费率、盘口深度、部分成交或交易所特定强平。Paper 现货另外支持 OCO。
 - `get_trading_capabilities` 会返回 `supported`、`unsupported` 或 `unknown`。`unknown` 不能当成「大概可以」。
 - 缺 bid/ask、资金费率或未平仓量时返回 `null` 加 `warnings`，不会伪装成 `0`。
 - 可选研究扩展（`web-search`、`zhihu-research`、`market-research`、`subagent`、`freqtrade`）只在对应环境变量或 `--extension` 时加载，都不能下单。

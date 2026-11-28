@@ -1,6 +1,7 @@
 import { type ExtensionContext, initTheme, type Theme } from "@earendil-works/pi-coding-agent";
 import { getKeybindings, visibleWidth } from "@earendil-works/pi-tui";
 import {
+	type Balance,
 	type ExchangeClient,
 	type MarketInfo,
 	type Order,
@@ -86,10 +87,13 @@ function fixture(configPatch: Partial<TradingConfig> = {}, positions: Position[]
 			active: true,
 		};
 	});
-	const getBalances = vi.fn(async () => [
-		{ asset: "USDT", free: 10_000, used: 0, total: 10_000 },
-		{ asset: "BTC", free: 10, used: 0, total: 10 },
-	]);
+	// Valued like a real adapter: spot exposure caps read these quote values.
+	const getBalances = vi.fn(
+		async (): Promise<Balance[]> => [
+			{ asset: "USDT", free: 10_000, used: 0, total: 10_000, quoteValue: 10_000 },
+			{ asset: "BTC", free: 10, used: 0, total: 10, quoteValue: 1_000 },
+		],
+	);
 	const exchange = {
 		id: config.exchange,
 		mode: config.mode,

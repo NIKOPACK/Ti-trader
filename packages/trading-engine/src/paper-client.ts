@@ -3,6 +3,7 @@ import { join } from "node:path";
 import ccxt, { type Ticker as CcxtTicker, type Exchange } from "ccxt";
 import { requireCcxtMarkets, toTicker } from "./ccxt-map.ts";
 import { amountStepFromCcxtPrecision } from "./ccxt-precision.ts";
+import { fetchLastPrices, type PriceLookup } from "./ccxt-prices.ts";
 import type { FuturesPositionMode } from "./client-types.ts";
 import { contractSizeForMarket, futuresAmountsEqual } from "./contract-size.ts";
 import { errorMessage } from "./error-message.ts";
@@ -28,7 +29,6 @@ import {
 	isFinitePositive,
 	isTriggerType,
 	type PathFire,
-	type PriceLookup,
 	toOrder,
 	trailingStopLevel,
 	triggerFires,
@@ -75,6 +75,13 @@ const PAPER_LOCK_OPTIONS = {
 	timeoutMessage: (path: string) => `Timed out waiting for paper account lock ${path}`,
 };
 
+/** A market order takes the quoted side of the book; the last trade stands in only when no quote is published. */
+function marketFillPrice(ticker: CcxtTicker, side: "buy" | "sell"): number | undefined {
+	const quoted = side === "buy" ? ticker.ask : ticker.bid;
+	if (isFinitePositive(quoted)) return quoted;
+	return isFinitePositive(ticker.last) ? ticker.last : undefined;
+}
+
 function futuresReferencePrice(ticker: CcxtTicker): number | undefined {
 	const info = ticker.info as Record<string, unknown> | undefined;
 	for (const key of ["markPrice", "indexPrice"] as const) {
@@ -97,9 +104,10 @@ interface FuturesLiquidationGroup {
 
 /**
  * Simulated spot account backed by live public market data.
- * Market orders fill at the last trade price; resting limit, stop, take-profit
- * and trailing stop orders fill lazily (checked on every account read) once the
- * market price crosses their limit/trigger level.
+ * Market orders take the quoted ask (buy) or bid (sell); resting limit, stop,
+ * take-profit and trailing stop orders fill lazily (checked on every account
+ * read) once the market price crosses their limit/trigger level; a gap past a
+ * trigger that consecutive candles prove fills at the first price beyond it.
  */
 export class PaperExchangeClient implements ExchangeClient {
 	readonly mode = "paper" as const;
@@ -531,7 +539,10 @@ export class PaperExchangeClient implements ExchangeClient {
 		this.persistAllUnlocked();
 	}
 
-	private async normalizeOrderInput(input: PlaceOrderInput, ticker?: CcxtTicker): Promise<PlaceOrderInput> {
+	private async normalizeOrderInput(
+		input: PlaceOrderInput,
+		knownTicker?: CcxtTicker,
+	): Promise<{ input: PlaceOrderInput; ticker: CcxtTicker }> {
 		const exchange = this.exchangeFor(input.symbol);
 		if (!Number.isFinite(input.amount) || input.amount <= 0) throw new Error("Amount must be finite and positive");
 		await exchange.loadMarkets();
@@ -583,8 +594,8 @@ export class PaperExchangeClient implements ExchangeClient {
 				`${futures ? "Contract amount" : "Amount"} ${exchangeAmount} exceeds maximum ${maxAmount} for ${input.symbol}`,
 			);
 		}
-		const tickerPrice = (ticker ?? (await exchange.fetchTicker(input.symbol))).last;
-		const referencePrice = price ?? stopPrice ?? tickerPrice;
+		const ticker = knownTicker ?? (await exchange.fetchTicker(input.symbol));
+		const referencePrice = price ?? stopPrice ?? ticker.last;
 		if (referencePrice === undefined || !Number.isFinite(referencePrice) || referencePrice <= 0) {
 			throw new Error(`No price available for ${input.symbol}`);
 		}
@@ -597,7 +608,7 @@ export class PaperExchangeClient implements ExchangeClient {
 		if (maxCost !== undefined && cost > maxCost) {
 			throw new Error(`Order cost ${cost} exceeds maximum ${maxCost} for ${input.symbol}`);
 		}
-		return { ...input, amount, price, stopPrice };
+		return { input: { ...input, amount, price, stopPrice }, ticker };
 	}
 
 	async getTicker(symbol: string): Promise<Ticker> {
@@ -728,18 +739,21 @@ export class PaperExchangeClient implements ExchangeClient {
 		return this.runAccountOperation(async () => {
 			await this.settleOpenOrdersUnlocked();
 			if (this.marketType === "usdm-futures") return this.futuresBalances();
-			const result: Balance[] = [];
-			for (const [asset, free] of Object.entries(this.account.balances)) {
-				const used = this.reservedAmount(asset);
-				if (free <= 0 && used <= 0) continue;
-				result.push({
+			const held = Object.entries(this.account.balances)
+				.map(([asset, free]) => ({ asset, free, used: this.reservedAmount(asset) }))
+				.filter(({ free, used }) => free > 0 || used > 0);
+			const prices = await this.spotPrices(held.map(({ asset }) => asset));
+			const result: Balance[] = held.map(({ asset, free, used }) => {
+				const lookup = prices.get(asset);
+				const quoteValue = lookup && "price" in lookup ? (free + used) * lookup.price : undefined;
+				return {
 					asset,
 					free,
 					used,
 					total: free + used,
-					quoteValue: await this.estimateQuoteValue(asset, free + used),
-				});
-			}
+					quoteValue: quoteValue !== undefined && Number.isFinite(quoteValue) ? quoteValue : undefined,
+				};
+			});
 
 			if (this.marketType === "both") {
 				for (const balance of await this.futuresBalances()) {
@@ -765,8 +779,15 @@ export class PaperExchangeClient implements ExchangeClient {
 					symbols.add(`${key.split(":")[0]}/${this.quoteCurrency}:${this.quoteCurrency}`);
 			const tickers = new Map<string, CcxtTicker>();
 			const marks = new Map<string, number>();
-			for (const symbol of symbols) {
-				const ticker = await this.exchangeFor(symbol).fetchTicker(symbol);
+			const symbolList = [...symbols];
+			const fetched = await Promise.allSettled(
+				symbolList.map((symbol) => this.exchangeFor(symbol).fetchTicker(symbol)),
+			);
+			for (const [index, symbol] of symbolList.entries()) {
+				const outcome = fetched[index];
+				// Report the first failure in symbol order, as a sequential read would.
+				if (outcome.status === "rejected") throw outcome.reason;
+				const ticker = outcome.value;
 				const price = this.isFuturesSymbol(symbol) ? futuresReferencePrice(ticker) : ticker.last;
 				if (!isFinitePositive(price) || !Number.isFinite(ticker.timestamp) || ticker.timestamp! <= 0)
 					throw new Error(`Account snapshot price/time unavailable: ${symbol}`);
@@ -790,7 +811,7 @@ export class PaperExchangeClient implements ExchangeClient {
 				),
 				prices: {},
 				limitations: [
-					"Simulated fills; no slippage or funding payments. Stop prices do not guarantee realized loss.",
+					"Simulated fills: market orders take the quoted bid/ask; triggers fill at the trigger price unless consecutive candles prove a gap past it; no order-book depth or funding payments. Stop prices do not guarantee realized loss.",
 				],
 			};
 			const priceFor = async (symbol: string): Promise<number> => {
@@ -874,12 +895,18 @@ export class PaperExchangeClient implements ExchangeClient {
 			await this.settleOpenOrdersUnlocked();
 			if (this.marketType === "usdm-futures") return this.futuresPositions();
 			const result: Position[] = [];
-			for (const [asset, entry] of Object.entries(this.account.entries)) {
-				const held = (this.account.balances[asset] ?? 0) + this.reservedAmount(asset);
-				if (held <= 0) continue;
+			const holdings = Object.entries(this.account.entries)
+				.map(([asset, entry]) => ({
+					asset,
+					entry,
+					held: (this.account.balances[asset] ?? 0) + this.reservedAmount(asset),
+				}))
+				.filter(({ held }) => held > 0);
+			const prices = await this.spotPrices(holdings.map(({ asset }) => asset));
+			for (const { asset, entry, held } of holdings) {
 				const avgEntryPrice = entry.amount > 0 ? entry.cost / entry.amount : undefined;
 				const symbol = `${asset}/${this.quoteCurrency}`;
-				const valuation = await this.tryPrice(asset);
+				const valuation = prices.get(asset) ?? { reason: `Ticker unavailable for ${symbol}` };
 				if ("reason" in valuation) {
 					// The ledger is authoritative for whether a position exists. A
 					// missing/invalid public mark only makes its derived values
@@ -1056,13 +1083,15 @@ export class PaperExchangeClient implements ExchangeClient {
 				// this order is rejected, and the same last price is used to fill.
 				await this.settleOpenOrdersUnlocked(new Map([[input.symbol, futuresReferencePrice(ticker)]]));
 				if (replacementIds) this.cancelForReplacement(input, replacementIds);
-				return this.placeFuturesOrder(await this.normalizeOrderInput(input, ticker), ticker, commit);
+				return this.placeFuturesOrder((await this.normalizeOrderInput(input, ticker)).input, ticker, commit);
 			}
 			await this.settleOpenOrdersUnlocked();
 			if (replacementIds) this.cancelForReplacement(input, replacementIds);
 			if (this.marketType === "usdm-futures") throw new Error("Spot markets are disabled in futures mode");
-			input = await this.normalizeOrderInput(input);
-			input = { ...input, clientOrderId: input.clientOrderId ?? `paper-${this.nextOrderId}` };
+			// One ticker snapshot validates, prices and fills this submission.
+			const normalized = await this.normalizeOrderInput(input);
+			const ticker = normalized.ticker;
+			input = { ...normalized.input, clientOrderId: normalized.input.clientOrderId ?? `paper-${this.nextOrderId}` };
 			baseAsset(input.symbol, this.quoteCurrency); // validates market
 			if (input.amount <= 0) throw new Error("Amount must be positive");
 			if (input.reduceOnly !== undefined || input.positionSide !== undefined || input.closePosition !== undefined) {
@@ -1070,8 +1099,7 @@ export class PaperExchangeClient implements ExchangeClient {
 			}
 
 			if (input.type === "market") {
-				const ticker = await this.exchange.fetchTicker(input.symbol);
-				const price = ticker.last;
+				const price = marketFillPrice(ticker, input.side);
 				if (!isFinitePositive(price)) throw new Error(`No finite positive price available for ${input.symbol}`);
 				const fill = this.executeFill(input.symbol, input.side, input.amount, price, input.clientOrderId);
 				commit(() => this.persist());
@@ -1094,11 +1122,7 @@ export class PaperExchangeClient implements ExchangeClient {
 				status: "open",
 				timestamp: Date.now(),
 			};
-			this.configureRestingOrder(
-				order,
-				input,
-				input.type === "limit" ? undefined : await this.lastPrice(input.symbol),
-			);
+			this.configureRestingOrder(order, input, input.type === "limit" ? undefined : ticker.last);
 
 			// Reserve funds/assets up-front so concurrent orders cannot overspend.
 			this.reserve(input.side, input.symbol, input.amount, order.reservePrice ?? 0);
@@ -1123,13 +1147,14 @@ export class PaperExchangeClient implements ExchangeClient {
 				type: "market",
 				amount: input.amount,
 			});
-			const amount = normalized.amount;
+			const amount = normalized.input.amount;
 			const stopLossPrice = Number(this.exchange.priceToPrecision(input.symbol, input.stopLossPrice));
 			const takeProfitPrice = Number(this.exchange.priceToPrecision(input.symbol, input.takeProfitPrice));
 			if (!Number.isFinite(stopLossPrice) || stopLossPrice <= 0) throw new Error("stopLossPrice must be positive");
 			if (!Number.isFinite(takeProfitPrice) || takeProfitPrice <= 0)
 				throw new Error("takeProfitPrice must be positive");
-			const last = await this.lastPrice(input.symbol);
+			const last = normalized.ticker.last;
+			if (!isFinitePositive(last)) throw new Error(`No finite positive price available for ${input.symbol}`);
 			if (input.side === "sell") {
 				if (stopLossPrice >= last)
 					throw new Error(`Sell OCO stopLossPrice ${stopLossPrice} must be below the last price ${last}`);
@@ -1434,7 +1459,9 @@ export class PaperExchangeClient implements ExchangeClient {
 			throw new Error("closePosition is supported only for market, stop_market or take_profit_market orders");
 		}
 		if (input.type === "market") {
-			const result = this.executeFuturesFill(input, price);
+			const fillPrice = marketFillPrice(ticker, input.side);
+			if (!isFinitePositive(fillPrice)) throw new Error(`No finite positive price available for ${input.symbol}`);
+			const result = this.executeFuturesFill(input, fillPrice);
 			commit(() => this.persistAll());
 			return result;
 		}
@@ -2334,6 +2361,16 @@ export class PaperExchangeClient implements ExchangeClient {
 			}
 			return;
 		}
+		if (order.side === "buy") {
+			// A gap can fill a triggered buy above its reserved price. When the free
+			// quote cannot cover the difference the exchange would reject the order,
+			// so it ends unfilled instead of failing every later account read.
+			const cost = (order.amount - order.filled) * fillPrice * (1 + this.feeRate);
+			if ((account.balances[this.quoteCurrency] ?? 0) < cost) {
+				order.status = "canceled";
+				return;
+			}
+		}
 		// Resting-order settlement is one ledger mutation. Do not persist the
 		// temporary market-order record created by executeFill: a crash at that
 		// point would leave the original resting order open and fill it twice after
@@ -2351,32 +2388,26 @@ export class PaperExchangeClient implements ExchangeClient {
 		account.orders.push(order);
 	}
 
-	private async lastPrice(symbol: string): Promise<number> {
-		const ticker = await this.exchange.fetchTicker(symbol);
-		if (!isFinitePositive(ticker.last)) throw new Error(`No finite positive price available for ${symbol}`);
-		return ticker.last;
-	}
-
-	private async tryPrice(asset: string): Promise<PriceLookup> {
-		if (asset === this.quoteCurrency) return { price: 1 };
-		const symbol = `${asset}/${this.quoteCurrency}`;
+	/** Last prices for spot assets, keyed by asset, from one batched read; the quote currency is worth 1. */
+	private async spotPrices(assets: readonly string[]): Promise<Map<string, PriceLookup>> {
+		const prices = new Map<string, PriceLookup>();
+		const priced = assets.filter((asset) => asset !== this.quoteCurrency);
+		if (priced.length < assets.length) prices.set(this.quoteCurrency, { price: 1 });
+		if (priced.length === 0) return prices;
+		const symbol = (asset: string) => `${asset}/${this.quoteCurrency}`;
+		let bySymbol: Map<string, PriceLookup>;
 		try {
-			const ticker = await this.exchange.fetchTicker(symbol);
-			if (ticker.last === undefined || !Number.isFinite(ticker.last) || ticker.last <= 0)
-				return { reason: `Ticker for ${symbol} did not provide a finite positive last price` };
-			return { price: ticker.last };
+			await this.exchange.loadMarkets();
+			bySymbol = await fetchLastPrices(this.exchange, priced.map(symbol));
 		} catch (error) {
-			return {
-				reason: `Ticker unavailable for ${symbol}: ${errorMessage(error)}`,
-			};
+			// Unavailable metadata leaves every valuation unknown; it never hides the holding.
+			for (const asset of priced)
+				prices.set(asset, { reason: `Ticker unavailable for ${symbol(asset)}: ${errorMessage(error)}` });
+			return prices;
 		}
-	}
-
-	private async estimateQuoteValue(asset: string, amount: number): Promise<number | undefined> {
-		const valuation = await this.tryPrice(asset);
-		if (!("price" in valuation)) return undefined;
-		const quoteValue = amount * valuation.price;
-		return Number.isFinite(quoteValue) ? quoteValue : undefined;
+		for (const asset of priced)
+			prices.set(asset, bySymbol.get(symbol(asset)) ?? { reason: `Ticker unavailable for ${symbol(asset)}` });
+		return prices;
 	}
 
 	private persist(): void {

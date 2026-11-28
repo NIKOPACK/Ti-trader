@@ -28,6 +28,10 @@ class StubExchange {
 	failingTickerSymbols = new Set<string>();
 	activeTickerCalls = 0;
 	maxActiveTickerCalls = 0;
+	tickerCallCount = 0;
+	/** Quoted best bid/ask; both default to the last trade. `null` omits the quote. */
+	quotedBid: number | null | undefined;
+	quotedAsk: number | null | undefined;
 	/** OHLCV rows returned by fetchOHLCV: [timestamp, open, high, low, close, volume]. */
 	ohlcv: number[][] = [];
 
@@ -40,6 +44,7 @@ class StubExchange {
 		info?: Record<string, unknown>;
 	}> {
 		this.activeTickerCalls++;
+		this.tickerCallCount++;
 		this.maxActiveTickerCalls = Math.max(this.maxActiveTickerCalls, this.activeTickerCalls);
 		try {
 			if (this.failingTickerSymbols.has(symbol)) throw new Error(`Ticker unavailable for ${symbol}`);
@@ -47,8 +52,8 @@ class StubExchange {
 			return {
 				symbol,
 				last: this.last,
-				bid: this.last,
-				ask: this.last,
+				bid: this.quotedBid === null ? undefined : (this.quotedBid ?? this.last),
+				ask: this.quotedAsk === null ? undefined : (this.quotedAsk ?? this.last),
 				timestamp: Date.now(),
 				info: { markPrice: this.markPrice, indexPrice: this.indexPrice },
 			};
@@ -1635,6 +1640,120 @@ function rewindOrder(id: string, minutes: number): number {
 	(client as unknown as { persist(): void }).persist();
 	return order.timestamp;
 }
+
+describe("paper execution prices", () => {
+	it("fills spot market orders at the quoted ask and bid", async () => {
+		stub.quotedAsk = 101;
+		stub.quotedBid = 99;
+
+		const buy = await client.placeOrder({ symbol: "BTC/USDT", side: "buy", type: "market", amount: 1 });
+		const sell = await client.placeOrder({ symbol: "BTC/USDT", side: "sell", type: "market", amount: 1 });
+
+		expect(buy.order.average).toBe(101);
+		expect(sell.order.average).toBe(99);
+		// The round trip pays the spread and both fees.
+		expect(await freeBalance("USDT")).toBeCloseTo(10_000 - 2 - (101 + 99) * 0.001, 8);
+	});
+
+	it("falls back to the last trade when the venue publishes no quote", async () => {
+		stub.quotedAsk = null;
+		stub.quotedBid = null;
+
+		const buy = await client.placeOrder({ symbol: "BTC/USDT", side: "buy", type: "market", amount: 1 });
+
+		expect(buy.order.average).toBe(100);
+	});
+
+	it("fills futures market orders at the quoted ask and bid", async () => {
+		const futures = newFuturesClient("one-way");
+		const symbol = "BTC/USDT:USDT";
+		stub.quotedAsk = 101;
+		stub.quotedBid = 99;
+
+		const open = await futures.placeOrder({ symbol, side: "buy", type: "market", amount: 1 });
+		const close = await futures.placeOrder({ symbol, side: "sell", type: "market", amount: 1, reduceOnly: true });
+
+		expect(open.order.average).toBe(101);
+		expect(close.order.average).toBe(99);
+		await futures.close();
+	});
+
+	it("reads one ticker per spot market submission", async () => {
+		const before = stub.tickerCallCount;
+
+		await buyBase(1);
+
+		expect(stub.tickerCallCount - before).toBe(1);
+	});
+
+	it("fills a stop_market sell at the first traded price after a gap between candles", async () => {
+		await buyBase(1);
+		const placed = await client.placeOrder({
+			symbol: "BTC/USDT",
+			side: "sell",
+			type: "stop_market",
+			amount: 1,
+			stopPrice: 90,
+		});
+		const since = rewindOrder(placed.order.id, 10);
+		// The first minute holds above the stop; the next trades only below it.
+		stub.ohlcv = [
+			[since + 60_000, 96, 97, 91, 92, 1],
+			[since + 120_000, 85, 86, 80, 84, 1],
+		];
+		stub.last = 84;
+
+		expect(await client.getOpenOrders()).toHaveLength(0);
+		const history = await client.getOrderHistory("BTC/USDT");
+		expect(history.find((order) => order.type === "stop_market")?.average).toBe(86);
+	});
+
+	it("fills a gapped buy stop above its trigger when the free quote covers it", async () => {
+		const placed = await client.placeOrder({
+			symbol: "BTC/USDT",
+			side: "buy",
+			type: "stop_market",
+			amount: 50,
+			stopPrice: 110,
+		});
+		const since = rewindOrder(placed.order.id, 10);
+		stub.ohlcv = [
+			[since + 60_000, 100, 105, 99, 104, 1],
+			[since + 120_000, 130, 132, 128, 131, 1],
+		];
+		stub.last = 131;
+
+		expect(await client.getOpenOrders()).toHaveLength(0);
+		const history = await client.getOrderHistory("BTC/USDT");
+		expect(history.find((order) => order.id === placed.order.id)).toMatchObject({ status: "closed", average: 128 });
+		expect(await freeBalance("USDT")).toBeCloseTo(10_000 - 50 * 128 * 1.001, 8);
+	});
+
+	it("cancels a gapped buy stop that the free quote can no longer cover", async () => {
+		const placed = await client.placeOrder({
+			symbol: "BTC/USDT",
+			side: "buy",
+			type: "stop_market",
+			amount: 50,
+			stopPrice: 110,
+		});
+		// Spend everything except the stop's reservation (50 x 110 x 1.001 = 5505.5).
+		await buyBase(44);
+		const since = rewindOrder(placed.order.id, 10);
+		stub.ohlcv = [
+			[since + 60_000, 100, 105, 99, 104, 1],
+			[since + 120_000, 130, 132, 128, 131, 1],
+		];
+		stub.last = 131;
+
+		// The read still succeeds; the unaffordable triggered order ends unfilled.
+		expect(await client.getOpenOrders()).toHaveLength(0);
+		const history = await client.getOrderHistory("BTC/USDT");
+		expect(history.find((order) => order.id === placed.order.id)).toMatchObject({ status: "canceled", filled: 0 });
+		expect(await freeBalance("USDT")).toBeCloseTo(10_000 - 44 * 100 * 1.001, 8);
+		expect(await freeBalance("BTC")).toBe(44);
+	});
+});
 
 describe("paper OCO bracket orders", () => {
 	it("fills the take-profit leg on a rise and cancels the stop-loss leg", async () => {

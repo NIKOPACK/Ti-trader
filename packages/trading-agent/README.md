@@ -308,7 +308,7 @@ Binance USDⓈ-M 合约使用 ccxt unified symbol，例如 `BTC/USDT:USDT`，不
 
 `closePosition` 只用于平掉匹配方向的 futures 仓位：market close 会提交准确数量并带减仓方向；live Binance USDⓈ-M 的 `stop_market`/`take_profit_market` 使用交易所 close-all 语义，可能省略 quantity。此时 `requestedAmount` 是匹配仓位快照，`amountSemantics`/`exchangeQuantitySemantics` 会说明数量来源，返回 `amount: 0` 不代表没有提交订单。hedge 模式必须同时校验 `side` 与 `positionSide`；Binance live 受交易所约束省略 wire-level `reduceOnly` 并返回 `reduceOnlyApplied: false`/`exchangeConstraint`，Paper 与其他适配器保留显式 `reduceOnly`。
 
-Paper futures 支持市价、限价、止损、止盈和移动止损，以及开仓、加仓、部分平仓、全平、反向开仓、加权均价、已实现/未实现盈亏、手续费和保证金校验；不模拟资金费率扣款、滑点、部分成交或交易所特定强平，也不接受合约 OCO。实盘合约订单能力以 Binance 和 ccxt 当前支持为准。
+Paper futures 支持市价、限价、止损、止盈和移动止损，以及开仓、加仓、部分平仓、全平、反向开仓、加权均价、已实现/未实现盈亏、手续费和保证金校验；市价单买入按卖一价、卖出按买一价成交，跳空越过的触发单按越过后的第一个成交价成交；不模拟资金费率扣款、盘口深度、部分成交或交易所特定强平，也不接受合约 OCO。实盘合约订单能力以 Binance 和 ccxt 当前支持为准。
 
 ## 市场数据限制
 

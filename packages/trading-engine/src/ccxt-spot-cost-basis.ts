@@ -1,14 +1,46 @@
 import type { Trade as CcxtTrade, Exchange } from "ccxt";
 import type { Position } from "./types.ts";
 
-export async function getSpotCostBasis(
+/** Trade-derived cost of the held balance; independent of the current price. */
+export interface SpotCostBasis {
+	avgEntryPrice?: number;
+	cost?: number;
+	costBasisStatus: NonNullable<Position["costBasisStatus"]>;
+	costBasisReason?: string;
+}
+
+export type SpotCostBasisFields = Pick<
+	Position,
+	"avgEntryPrice" | "unrealizedPnl" | "unrealizedPnlPct" | "costBasisStatus" | "costBasisReason"
+>;
+
+/** Value a cost basis at the current last price; an unknown price leaves PnL unknown. */
+export function withUnrealizedPnl(
+	basis: SpotCostBasis,
+	balance: number,
+	last: number | undefined,
+): SpotCostBasisFields {
+	if (basis.costBasisStatus !== "complete" || basis.avgEntryPrice === undefined || basis.cost === undefined) {
+		return { costBasisStatus: basis.costBasisStatus, costBasisReason: basis.costBasisReason };
+	}
+	const known = last !== undefined && Number.isFinite(last) && last > 0;
+	const unrealizedPnl = known ? (last - basis.avgEntryPrice) * balance : undefined;
+	const unrealizedPnlPct = unrealizedPnl === undefined ? undefined : (unrealizedPnl / basis.cost) * 100;
+	if (
+		(unrealizedPnl !== undefined && !Number.isFinite(unrealizedPnl)) ||
+		(unrealizedPnlPct !== undefined && !Number.isFinite(unrealizedPnlPct))
+	) {
+		return { costBasisStatus: "partial", costBasisReason: "Unrealized PnL arithmetic overflowed" };
+	}
+	return { avgEntryPrice: basis.avgEntryPrice, unrealizedPnl, unrealizedPnlPct, costBasisStatus: "complete" };
+}
+
+export async function fetchSpotCostBasis(
 	exchange: Exchange,
 	symbol: string,
 	balance: number,
 	quoteCurrency: string,
-): Promise<
-	Pick<Position, "avgEntryPrice" | "unrealizedPnl" | "unrealizedPnlPct" | "costBasisStatus" | "costBasisReason">
-> {
+): Promise<SpotCostBasis> {
 	if (!exchange.has.fetchMyTrades || typeof exchange.fetchMyTrades !== "function")
 		return { costBasisStatus: "unavailable", costBasisReason: "fetchMyTrades is unsupported" };
 	let trades: CcxtTrade[];
@@ -99,25 +131,5 @@ export async function getSpotCostBasis(
 	if (!Number.isFinite(avgEntryPrice) || avgEntryPrice <= 0) {
 		return { costBasisStatus: "partial", costBasisReason: "Average entry price is not finite" };
 	}
-	let last: number | undefined;
-	try {
-		const tickerLast = (await exchange.fetchTicker(symbol)).last;
-		if (tickerLast !== undefined && Number.isFinite(tickerLast) && tickerLast > 0) last = tickerLast;
-	} catch {
-		// Cost basis remains useful even when the latest public mark is unavailable.
-	}
-	const unrealizedPnl = last === undefined ? undefined : (last - avgEntryPrice) * balance;
-	const unrealizedPnlPct = unrealizedPnl === undefined ? undefined : (unrealizedPnl / cost) * 100;
-	if (
-		(unrealizedPnl !== undefined && !Number.isFinite(unrealizedPnl)) ||
-		(unrealizedPnlPct !== undefined && !Number.isFinite(unrealizedPnlPct))
-	) {
-		return { costBasisStatus: "partial", costBasisReason: "Unrealized PnL arithmetic overflowed" };
-	}
-	return {
-		avgEntryPrice,
-		unrealizedPnl,
-		unrealizedPnlPct,
-		costBasisStatus: "complete",
-	};
+	return { avgEntryPrice, cost, costBasisStatus: "complete" };
 }

@@ -60,6 +60,7 @@ import {
 	type PlaceOcoOrderResult,
 	type PlaceOrderInput,
 	type PlaceOrderResult,
+	type Position,
 	SubmissionRejectedError,
 } from "./types.ts";
 
@@ -141,6 +142,21 @@ interface SubmissionRequest<T extends PlaceOrderResult | PlaceOcoOrderResult> {
 	preflight: () => Promise<OrderPreflightResult>;
 	policy: TradingEngineSubmissionPolicy;
 	signal?: AbortSignal;
+}
+
+/** Account reads for one preflight pass; each is fetched at most once and shared by every check. */
+interface AccountReads {
+	balances(): Promise<Balance[]>;
+	positions(): Promise<Position[]>;
+	openOrders(): Promise<Order[]>;
+}
+
+function once<T>(read: () => Promise<T>): () => Promise<T> {
+	let pending: Promise<T> | undefined;
+	return () => {
+		pending ??= read();
+		return pending;
+	};
 }
 
 const LIVE_CANCELLATION_REQUIRES_OPEN_IDENTITY =
@@ -522,14 +538,26 @@ export class TradingEngine {
 		return { execution, account };
 	}
 
+	private accountReads(): AccountReads {
+		return {
+			balances: once(() => this.marketDataClient.getBalances()),
+			positions: once(() => this.marketDataClient.getPositions()),
+			openOrders: once(() => this.marketDataClient.getOpenOrders()),
+		};
+	}
+
 	private async preflightPreparedOrder(prepared: PreparedOrder, replacementIds?: string[]) {
 		const input = prepared.input;
+		if (prepared.countTowardsDailyLimit) this.assertEntryLeverage(input.symbol);
+		const reads = this.accountReads();
+		// Exposure reads overlap the preflight reads; the cap is compared once preflight has priced the order.
+		const exposure = prepared.countTowardsDailyLimit ? this.startOpenExposure(reads) : undefined;
 		const result = await preflightOrder(prepared, {
 			getMarketInfo: (symbol) => this.marketDataClient.getMarketInfo(symbol),
 			getTicker: (symbol) => this.marketDataClient.getTicker(symbol),
-			getPositions: () => this.marketDataClient.getPositions(),
+			getPositions: reads.positions,
 			getBalances: async () => {
-				const balances = await this.marketDataClient.getBalances();
+				const balances = await reads.balances();
 				if (!replacementIds || input.symbol.includes(":")) return balances;
 				const snapshot = await this.accountRisk!.snapshot();
 				const groups = new Set<string>();
@@ -551,11 +579,8 @@ export class TradingEngine {
 			getEffectiveLeverage: (symbol) => this.getEffectiveLeverage(symbol),
 			feeRate: this.exchangeClient.feeRate,
 		});
-		if (!prepared.countTowardsDailyLimit && !replacementIds) await this.verifyReduction(input);
-		if (prepared.countTowardsDailyLimit) {
-			this.assertEntryLeverage(input.symbol);
-			await this.assertOpenExposureFits(result.evidence.notional);
-		}
+		if (!prepared.countTowardsDailyLimit && !replacementIds) await this.verifyReduction(input, reads);
+		if (exposure) this.assertOpenExposureFits(await exposure(), result.evidence.notional);
 		return result;
 	}
 
@@ -570,19 +595,40 @@ export class TradingEngine {
 			);
 	}
 
+	/** Start valuing open exposure when an exposure cap applies; failures surface when awaited. */
+	private startOpenExposure(reads: AccountReads): (() => Promise<number>) | undefined {
+		if (this.config.risk.maxOpenNotional === undefined) return undefined;
+		const pending = this.openExposure(reads);
+		pending.catch(() => {});
+		return () => pending;
+	}
+
 	/**
-	 * Gross open exposure after this opening order: valued positions plus
-	 * pending orders that can add exposure. Unknown valuation fails closed.
+	 * Gross open exposure: valued holdings or positions plus pending orders that
+	 * can add exposure. Spot holdings come from balances, so the check never pays
+	 * for the trade-history cost basis a positions read reconstructs. Unknown
+	 * valuation fails closed.
 	 */
-	private async assertOpenExposureFits(notional: number): Promise<void> {
-		const cap = this.config.risk.maxOpenNotional;
-		if (cap === undefined) return;
+	private async openExposure(reads: AccountReads): Promise<number> {
 		let exposure = 0;
 		try {
-			const [positions, orders] = await Promise.all([
-				this.marketDataClient.getPositions(),
-				this.marketDataClient.getOpenOrders(),
+			const spot = this.config.marketType === "spot";
+			const [holdings, positions, orders] = await Promise.all([
+				spot ? reads.balances() : Promise.resolve([]),
+				spot ? Promise.resolve([]) : reads.positions(),
+				reads.openOrders(),
 			]);
+			for (const holding of holdings) {
+				// Same holdings a spot positions read reports: non-quote assets above one quote unit.
+				if (holding.asset === this.quoteCurrency || (holding.quoteValue !== undefined && holding.quoteValue <= 1))
+					continue;
+				if (holding.quoteValue === undefined || !Number.isFinite(holding.quoteValue))
+					throw new OrderPreflightError(
+						`Open exposure cannot be valued: ${holding.asset}/${this.quoteCurrency}`,
+						true,
+					);
+				exposure += Math.abs(holding.quoteValue);
+			}
 			for (const position of positions) {
 				if (position.quoteValue === undefined || !Number.isFinite(position.quoteValue))
 					throw new OrderPreflightError(`Open exposure cannot be valued: ${position.symbol}`, true);
@@ -611,6 +657,12 @@ export class TradingEngine {
 				true,
 			);
 		}
+		return exposure;
+	}
+
+	private assertOpenExposureFits(exposure: number, notional: number): void {
+		const cap = this.config.risk.maxOpenNotional;
+		if (cap === undefined) return;
 		if (exposure + notional > cap * (1 + 1e-12))
 			throw new OrderPreflightError(
 				`Open exposure ${exposure.toFixed(2)} plus this order ${notional.toFixed(2)} ${this.quoteCurrency} exceeds risk.maxOpenNotional ${cap}`,
@@ -700,15 +752,17 @@ export class TradingEngine {
 			intent: { kind: "oco", input },
 			submit: () => this.exchangeClient.placeOcoOrder(input),
 			preflight: async () => {
+				const reads = this.accountReads();
+				const exposure = prepared.countTowardsDailyLimit ? this.startOpenExposure(reads) : undefined;
 				const result = await preflightOco(prepared, {
 					getMarketInfo: (symbol) => this.marketDataClient.getMarketInfo(symbol),
-					getBalances: () => this.marketDataClient.getBalances(),
+					getBalances: reads.balances,
 					getTicker: (symbol) => this.marketDataClient.getTicker(symbol),
 					quoteCurrency: this.quoteCurrency,
 				});
 				if (!prepared.countTowardsDailyLimit)
-					await this.verifyReduction({ ...input, type: "stop_market", stopPrice: input.stopLossPrice });
-				else await this.assertOpenExposureFits(result.evidence.riskNotional);
+					await this.verifyReduction({ ...input, type: "stop_market", stopPrice: input.stopLossPrice }, reads);
+				else if (exposure) this.assertOpenExposureFits(await exposure(), result.evidence.riskNotional);
 				return result;
 			},
 			policy,
@@ -1035,9 +1089,9 @@ export class TradingEngine {
 		}
 	}
 
-	private async verifyReduction(input: PlaceOrderInput): Promise<void> {
+	private async verifyReduction(input: PlaceOrderInput, reads: AccountReads): Promise<void> {
 		if (!input.symbol.includes(":")) {
-			const balances = await this.exchangeClient.getBalances();
+			const balances = await reads.balances();
 			const held = balances.find((balance) => balance.asset === input.symbol.split("/")[0]);
 			if (
 				input.side !== "sell" ||
@@ -1048,7 +1102,7 @@ export class TradingEngine {
 				throw new Error("Spot reduction exceeds currently available holdings");
 			return;
 		}
-		const positions = await this.exchangeClient.getPositions();
+		const positions = await reads.positions();
 		const matches = positions.filter(
 			(position) =>
 				position.symbol === input.symbol &&

@@ -34,9 +34,10 @@ const fixtures = vi.hoisted(() => {
 			contract: false,
 			active: true,
 		});
+		// Valued like a real adapter: spot exposure caps read these quote values.
 		getBalances = async () => [
-			{ asset: "USDT", free: 1000, used: 0, total: 1000 },
-			{ asset: "BTC", free: 2, used: 0, total: 2 },
+			{ asset: "USDT", free: 1000, used: 0, total: 1000, quoteValue: 1000 },
+			{ asset: "BTC", free: 2, used: 0, total: 2, quoteValue: 200 },
 		];
 		placeOrder = vi.fn(async (input: PlaceOrderInput) => {
 			const order: Order = {

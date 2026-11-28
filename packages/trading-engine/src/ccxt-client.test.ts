@@ -309,7 +309,16 @@ class StubExchange {
 		return String(price);
 	}
 
+	openOrdersDelayMs = 0;
+	activeOpenCalls = 0;
+	maxActiveOpenCalls = 0;
+	readonly tickerSymbols: string[] = [];
+	readonly tickersRequests: Array<string[] | undefined> = [];
+	tickersError: Error | undefined;
+	readonly myTradesSymbols: string[] = [];
+
 	async fetchTicker(symbol: string) {
+		this.tickerSymbols.push(symbol);
 		return {
 			symbol,
 			last: this.last,
@@ -333,11 +342,14 @@ class StubExchange {
 		return this.orderBook;
 	}
 
-	async fetchTickers() {
+	async fetchTickers(symbols?: string[]) {
+		this.tickersRequests.push(symbols);
+		if (this.tickersError) throw this.tickersError;
 		return this.tickers;
 	}
 
-	async fetchMyTrades(_symbol?: string, _since?: number, _limit?: number): Promise<Array<Record<string, unknown>>> {
+	async fetchMyTrades(symbol?: string, _since?: number, _limit?: number): Promise<Array<Record<string, unknown>>> {
+		if (symbol !== undefined) this.myTradesSymbols.push(symbol);
 		return this.trades;
 	}
 
@@ -377,7 +389,14 @@ class StubExchange {
 		params: Record<string, unknown> = {},
 	): Promise<RawOrder[]> {
 		this.openCalls.push({ symbol, params });
-		return this.ordersFor(params, "open");
+		this.activeOpenCalls++;
+		this.maxActiveOpenCalls = Math.max(this.maxActiveOpenCalls, this.activeOpenCalls);
+		try {
+			if (this.openOrdersDelayMs > 0) await new Promise((resolve) => setTimeout(resolve, this.openOrdersDelayMs));
+			return this.ordersFor(params, "open");
+		} finally {
+			this.activeOpenCalls--;
+		}
 	}
 
 	async fetchClosedOrders(
@@ -1367,6 +1386,144 @@ describe("live Spot cost basis", () => {
 	});
 });
 
+describe("live balance and spot position reads", () => {
+	function multiAssetStub(): StubExchange {
+		const stub = new StubExchange();
+		stub.has.fetchTickers = true;
+		Object.assign(stub.markets, {
+			"ETH/USDT": { ...stub.markets["BTC/USDT"], id: "ETHUSDT", symbol: "ETH/USDT", base: "ETH" },
+		});
+		// DUST has no USDT market, so it is reported unvalued without a request.
+		stub.balances = { BTC: 1, ETH: 2, DUST: 5, USDT: 1000 };
+		stub.tickers = {
+			"BTC/USDT": { symbol: "BTC/USDT", last: 100 },
+			"ETH/USDT": { symbol: "ETH/USDT", last: 10 },
+		};
+		return stub;
+	}
+
+	it("values every listed asset with one batched ticker request", async () => {
+		const stub = multiAssetStub();
+
+		const balances = await newClient("binance", stub).getBalances();
+
+		expect(stub.tickersRequests).toEqual([["BTC/USDT", "ETH/USDT"]]);
+		expect(stub.tickerSymbols).toEqual([]);
+		expect(balances).toEqual(
+			expect.arrayContaining([
+				expect.objectContaining({ asset: "BTC", total: 1, quoteValue: 100 }),
+				expect.objectContaining({ asset: "ETH", total: 2, quoteValue: 20 }),
+				expect.objectContaining({ asset: "DUST", total: 5, quoteValue: undefined }),
+				expect.objectContaining({ asset: "USDT", total: 1000, quoteValue: 1000 }),
+			]),
+		);
+	});
+
+	it("falls back to concurrent per-symbol tickers when the batch request fails", async () => {
+		const stub = multiAssetStub();
+		stub.tickersError = new Error("batch endpoint unavailable");
+
+		const balances = await newClient("binance", stub).getBalances();
+
+		expect(stub.tickerSymbols.sort()).toEqual(["BTC/USDT", "ETH/USDT"]);
+		expect(balances.find((balance) => balance.asset === "ETH")?.quoteValue).toBe(200);
+	});
+
+	it("values spot positions from the batched prices without one ticker per position", async () => {
+		const stub = multiAssetStub();
+
+		const positions = await newClient("binance", stub).getPositions();
+
+		expect(positions.map((position) => [position.symbol, position.quoteValue])).toEqual([
+			["BTC/USDT", 100],
+			["ETH/USDT", 20],
+			["DUST/USDT", undefined],
+		]);
+		expect(stub.tickersRequests).toHaveLength(1);
+		expect(stub.tickerSymbols).toEqual([]);
+	});
+
+	it("reuses an unchanged holding's cost basis and re-reads trades when the holding changes", async () => {
+		const stub = new StubExchange();
+		stub.balances = { BTC: 1, USDT: 1000 };
+		stub.trades = [
+			{
+				id: "buy-1",
+				side: "buy",
+				amount: 1,
+				price: 100,
+				cost: 100,
+				timestamp: 1,
+				fee: { cost: 1, currency: "USDT" },
+			},
+		];
+		const client = newClient("binance", stub);
+
+		const first = (await client.getPositions())[0];
+		expect(await client.getPositions()).toEqual([first]);
+		expect(stub.myTradesSymbols).toEqual(["BTC/USDT"]);
+		// The cached basis is still valued at the current price.
+		stub.last = 110;
+		expect((await client.getPositions())[0]).toMatchObject({ avgEntryPrice: 101, unrealizedPnl: 9 });
+		expect(stub.myTradesSymbols).toHaveLength(1);
+		expect(stub.tickerSymbols).toEqual(["BTC/USDT", "BTC/USDT", "BTC/USDT"]);
+
+		stub.balances = { BTC: 2, USDT: 890 };
+		stub.trades = [
+			...stub.trades,
+			{
+				id: "buy-2",
+				side: "buy",
+				amount: 1,
+				price: 110,
+				cost: 110,
+				timestamp: 2,
+				fee: { cost: 0, currency: "USDT" },
+			},
+		];
+		expect((await client.getPositions())[0]).toMatchObject({
+			amount: 2,
+			avgEntryPrice: 105.5,
+			costBasisStatus: "complete",
+		});
+		expect(stub.myTradesSymbols).toHaveLength(2);
+	});
+
+	it("re-reads spot trade history after its own order submission", async () => {
+		const stub = new StubExchange();
+		stub.balances = { BTC: 1, USDT: 1000 };
+		stub.trades = [
+			{
+				id: "buy-1",
+				side: "buy",
+				amount: 1,
+				price: 100,
+				cost: 100,
+				timestamp: 1,
+				fee: { cost: 0, currency: "USDT" },
+			},
+		];
+		const client = newClient("binance", stub);
+		await client.getPositions();
+
+		await client.placeOrder({ symbol: "BTC/USDT", side: "buy", type: "market", amount: 1 });
+		await client.getPositions();
+
+		expect(stub.myTradesSymbols).toEqual(["BTC/USDT", "BTC/USDT"]);
+	});
+
+	it("does not cache an incomplete cost basis", async () => {
+		const stub = new StubExchange();
+		stub.balances = { BTC: 1, USDT: 1000 };
+		const client = newClient("binance", stub);
+
+		await client.getPositions();
+		await client.getPositions();
+
+		expect(stub.myTradesSymbols).toEqual(["BTC/USDT", "BTC/USDT"]);
+	});
+});
+
 describe("ccxt market data", () => {
 	it("leaves candle completion unknown for unsupported timeframes", async () => {
 		const stub = new StubExchange();
@@ -1444,6 +1601,24 @@ describe("ccxt market data", () => {
 
 		expect(stats.openInterest).toBeUndefined();
 		expect(stats.openInterestValue).toBe(1_000);
+	});
+});
+
+describe("live open-order reads", () => {
+	it("queries every OKX open-order family concurrently and keeps base orders first", async () => {
+		const stub = new StubExchange();
+		stub.openOrdersDelayMs = 5;
+		stub.openBase = [rawOrder("shared", "NEW", { price: 101 })];
+		stub.openTrigger = [rawOrder("shared", "NEW", { price: 999 }), rawOrder("trigger-only", "NEW")];
+
+		const orders = await newClient("okx", stub).getOpenOrders("BTC/USDT");
+
+		expect(stub.openCalls.length).toBeGreaterThan(1);
+		expect(stub.maxActiveOpenCalls).toBe(stub.openCalls.length);
+		expect(orders.map((order) => [order.id, order.price])).toEqual([
+			["shared", 101],
+			["trigger-only", undefined],
+		]);
 	});
 });
 

@@ -108,8 +108,8 @@ function fixture() {
 		getPositions: async () => [],
 		getOpenOrders: async () => [],
 		getBalances: async () => [
-			{ asset: "USDT", free: 1e6, used: 0, total: 1e6 },
-			{ asset: "BTC", free: 100, used: 0, total: 100 },
+			{ asset: "USDT", free: 1e6, used: 0, total: 1e6, quoteValue: 1e6 },
+			{ asset: "BTC", free: 100, used: 0, total: 100, quoteValue: 10_000 },
 		],
 		getOrderHistory: async () => [],
 		getOrder: lookup,
