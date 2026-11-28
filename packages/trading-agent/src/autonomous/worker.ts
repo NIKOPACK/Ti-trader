@@ -2,6 +2,7 @@ import {
 	type AgentSession,
 	createAgentSession,
 	DefaultResourceLoader,
+	ENV_AGENT_DIR,
 	SessionManager,
 	SettingsManager,
 	type ToolDefinition,
@@ -23,7 +24,7 @@ import { failureCode } from "./runtime.ts";
 const serviceDefinitions = {
 	"market-lab": {
 		resolve: resolveBundledMarketLabExtension,
-		tools: ["calculate_indicators", "evaluate_strategy", "screen_markets", "simulate_rule"],
+		tools: ["calculate_indicators", "evaluate_strategy", "screen_markets", "simulate_rule", "list_strategies"],
 	},
 	"web-search": { resolve: resolveBundledWebSearchExtension, tools: ["web_search", "fetch_source"] },
 	"zhihu-research": { resolve: resolveBundledZhihuResearchExtension, tools: ["zhihu_global_search"] },
@@ -138,6 +139,9 @@ export async function fetchWorkerSessionCandles(
 
 export async function runModelWorker(request: ModelWorkerRequest): Promise<void> {
 	if (!process.send) throw new Error("Model worker requires supervised IPC");
+	// The worker environment is allowlisted; extensions such as market-lab (saved strategies) resolve their
+	// files from the agent directory, which must match the parent's.
+	process.env[ENV_AGENT_DIR] = request.agentDir;
 	let ordinal = 0;
 	const pending = new Map<string, { resolve(value: unknown): void; reject(error: Error): void }>();
 	const call = (name: string, args: unknown, mutating: boolean): Promise<unknown> => {

@@ -31,6 +31,11 @@ export const DEFAULT_INDICATOR_PERIODS: IndicatorPeriods = {
 	volumeSma: 20,
 };
 
+/** Closed-candle sample bounds shared by every market-lab analysis. */
+export const MIN_CANDLES = 20;
+export const MAX_CANDLES = 200;
+export const DEFAULT_CANDLE_LIMIT = 100;
+
 export interface IndicatorPoint {
 	timestamp: number;
 	close: number;

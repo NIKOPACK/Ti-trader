@@ -77,6 +77,9 @@ describe("market-lab", () => {
 			"evaluate_strategy",
 			"screen_markets",
 			"simulate_rule",
+			"save_strategy",
+			"list_strategies",
+			"delete_strategy",
 			"show_market_view",
 		]);
 		expect(commands).toEqual(["lab"]);
@@ -341,7 +344,14 @@ describe("market-lab", () => {
 			limit: 80,
 		});
 		expect(parseLabArgs("BTC/USDT horizon=3").error).toMatch(/only supported by \/lab replay/);
-		expect(parseLabArgs("BTC/USDT 2h bogus").error).toMatch(/Unknown argument/);
+		// Lowercase name tokens are strategies (preset or saved); they are resolved when the command runs.
+		expect(parseLabArgs("BTC/USDT 2h trend-pullback")).toEqual({
+			symbol: "BTC/USDT",
+			timeframe: "2h",
+			preset: "trend-pullback",
+		});
+		expect(parseLabArgs("BTC/USDT 2h BOGUS").error).toMatch(/Unknown argument/);
+		expect(parseLabArgs("BTC/USDT rsi-revert macd-hist").error).toMatch(/Usage: \/lab signal/);
 	});
 
 	it("parses /replay limit and horizon arguments", () => {

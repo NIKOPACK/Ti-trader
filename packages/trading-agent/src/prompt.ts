@@ -6,6 +6,9 @@ const BUNDLED_ANALYSIS_TOOL_NAMES = [
 	"evaluate_strategy",
 	"screen_markets",
 	"simulate_rule",
+	"save_strategy",
+	"list_strategies",
+	"delete_strategy",
 	"show_market_view",
 ] as const;
 
@@ -385,7 +388,7 @@ function buildToolNotes(input: {
 	];
 	if (has("screen_markets")) {
 		discover.push(
-			"screen_markets: read-only scan of 1-8 session-market symbols with a named preset. Failures stay on that row; missing or insufficient data is not a neutral signal. Report incomplete coverage and compare each row's source and observation time before ranking opportunities. A ranked bias is not a trading signal.",
+			"screen_markets: read-only scan of 1-8 session-market symbols with a built-in preset or saved strategy. Failures stay on that row; missing or insufficient data is not a neutral signal. Report incomplete coverage and compare each row's source and observation time before ranking opportunities. A ranked bias is not a trading signal.",
 		);
 	}
 
@@ -442,12 +445,18 @@ function buildToolNotes(input: {
 	}
 	if (has("evaluate_strategy")) {
 		analyze.push(
-			"evaluate_strategy: named presets ema-cross (default), rsi-revert, macd-hist. Returns bias, event, reasons, and invalidationCandidates. Analysis only; never treat bias as permission to trade.",
+			"evaluate_strategy: `preset` is a built-in (named presets ema-cross (default), rsi-revert, macd-hist) or a saved strategy name. Returns bias, event, reasons, and invalidationCandidates; a saved strategy also returns per-side `signals` and an entry event (`long-entry`/`short-entry`) only when its rules start holding. Analysis only; never treat bias as permission to trade.",
 		);
 	}
 	if (has("simulate_rule")) {
 		analyze.push(
-			"simulate_rule: closed-candle replay of a named preset. Reports tradeCount/winRate/avgReturnPct without fees or fills. State the sample range and holding horizon; zero trades or insufficient data cannot establish performance. Not a backtest and not an order.",
+			"simulate_rule: closed-candle replay of a built-in preset or saved strategy. Reports tradeCount/winRate/avgReturnPct without fees or fills. State the sample range and holding horizon; zero trades or insufficient data cannot establish performance. Not a backtest and not an order.",
+		);
+	}
+	if (has("save_strategy") || has("list_strategies")) {
+		analyze.push(
+			"Saved strategies (`save_strategy`, `list_strategies`, `delete_strategy`): a strategy is long and/or short rule groups (match all or any, at most 8 rules each) comparing closed-candle fields (open, high, low, close, volume, emaFast, emaSlow, rsi, atr, macd, macdSignal, macdHistogram, bbUpper, bbMiddle, bbLower, volumeSma, volumeRatio) with another field or a number via gt, gte, lt, lte, crosses_above, crosses_below. Check list_strategies before saving; overwrite (replace=true) or delete only when the user asked. Replay a new strategy with simulate_rule and state its sample limits. Saving stores a definition, never an order.",
+			"Strategy signals: `signal:<strategy>:<symbol>:<timeframe>` (for example `signal:trend-pullback:BTC/USDT:1h`) is 1 when the long rules hold, -1 for short, 0 for neither, on the latest closed candle. The user adds triggers on it with `/monitor trigger add` (for example a compare condition with operator eq and value 1); you cannot add triggers yourself, so give the exact command.",
 		);
 	}
 	if (has("freqtrade_status") || has("freqtrade_backtest") || has("freqtrade_signals")) {
@@ -492,7 +501,7 @@ function buildToolNotes(input: {
 	const background: string[] = [
 		"Order monitor: a background monitor polls open orders and injects an [order monitor] message when a resting order fills. When you receive one, verify with get_positions / get_order_history and decide the follow-up (e.g. place a protective bracket after an entry fill).",
 		"Position guard: the monitor also watches open positions and injects a [position guard] message when a position has no stop-loss protection or its unrealized loss breaches the alert threshold. Treat these as action items: protect, adjust, or close the position via the tools, or briefly report to the user why no action is needed. Never ignore them.",
-		"Triggers: scoped durable conditions managed by /monitor trigger. Definitions, baselines, cooldowns and notification state survive restart, but ordinary monitoring only runs while the session is active. Missing observations are unknown; restarting cannot reconstruct unobserved crossings. A [trigger:id] message is an observation, not trading authorization and not a risk approval. Re-check portfolio and call check_order before any order. Live sessions never auto-wake from triggers; they notify only.",
+		"Triggers: scoped durable conditions managed by /monitor trigger over price:SYMBOL, position_pnl_pct:SYMBOL[:LONG|SHORT] and market-lab signal:<strategy>:<symbol>:<timeframe> facts. Definitions, baselines, cooldowns and notification state survive restart, but ordinary monitoring only runs while the session is active. Missing observations are unknown; restarting cannot reconstruct unobserved crossings. A [trigger:id] message is an observation, not trading authorization and not a risk approval. Re-check portfolio and call check_order before any order. Live sessions never auto-wake from triggers; they notify only.",
 	];
 
 	const loadedResearch = RESEARCH_TOOL_NAMES.filter((name) => has(name));

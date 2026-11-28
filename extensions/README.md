@@ -6,7 +6,7 @@
 
 `ti-trader` 默认只自动加载：
 
-- `market-lab`：`calculate_indicators`、`evaluate_strategy`、`screen_markets`、`simulate_rule`、`show_market_view`，以及 `/lab`（indicators|signal|screen|replay|chart）
+- `market-lab`：`calculate_indicators`、`evaluate_strategy`、`screen_markets`、`simulate_rule`、`save_strategy`、`list_strategies`、`delete_strategy`、`show_market_view`，以及 `/lab`（indicators|signal|screen|replay|strategies|chart）；已保存的规则策略还提供 `signal:<strategy>:<symbol>:<timeframe>` 触发器事实
 
 以下扩展仍打进 `dist/`，但只在条件满足或 `--extension` 时加载：
 

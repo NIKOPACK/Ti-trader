@@ -55,7 +55,7 @@ Ti 是一个 **AI 驱动的加密货币现货与 Binance USDⓈ-M 合约交易 a
 | 事件驱动 | 实验性持久化触发器 `/monitor trigger`（通知/paper 唤醒；live 只通知）；WebSocket 行情推送尚未实现 | 部分 |
 | 定时任务 | 通用 cron 未实现；Paper 自主运行时按 poll/wake 调度，不是 crontab 包装 `--print` | Paper ✅ / cron ❌ |
 | 合约/杠杆 | Paper 与 Binance USDⓈ-M live：杠杆、保证金模式、持仓方向、reduceOnly；Binance live 支持资金费率查询，Paper 不模拟资金费率扣款或历史 | ✅ v1 |
-| 筛选与回放 | 多标的扫描、三种预设的有界规则回放 | 内置 `market-lab`；完整回测可选本机 `freqtrade` 侧车，两者均不进入下单路径 |
+| 筛选与回放 | 多标的扫描、三种预设与已保存规则策略的有界回放 | 内置 `market-lab`；完整回测可选本机 `freqtrade` 侧车，两者均不进入下单路径 |
 
 ---
 
@@ -172,7 +172,7 @@ live 模式的现货在交易历史完整且能与余额核对时返回手续费
 | 命令 | 功能 | 说明 |
 |---|---|---|
 | `/show [balance\|positions\|orders [symbol]\|trades [symbol]\|markets [n]\|audit\|health]` | 只读视图 | 余额估值、持仓明细、未成交/历史订单、热门市场（默认前 15，上限 50）、脱敏审计、本地健康（开仓阻断/未决计数/监控观测，不查询交易所）；无参数默认 balance |
-| `/lab [indicators\|signal\|screen\|replay\|chart] …` | 只读行情分析 | 指标、预设信号、多标的扫描、收盘 K 线回放和 TUI 快照图；参数见 market-lab README |
+| `/lab [indicators\|signal\|screen\|replay\|strategies\|chart] …` | 只读行情分析 | 指标、预设与已保存策略的信号、多标的扫描、收盘 K 线回放、策略列表/删除和 TUI 快照图；参数见 market-lab README |
 | `/mode [paper\|live]` | 查看/切换交易模式 | 无参数显示当前值；切 live 需二次确认且有 key 校验；配置持久化后下次启动不再确认 |
 | `/approval [confirm\|unattended]` | 实盘订单审批 | 无参数显示当前值；切到 `unattended` 需交互确认，之后 live 下单不再弹框 |
 | `/exchange [id]` | 查看/切换交易所 | 无参数显示当前值；ccxt 交易所 id，如 `okx` `bybit` |
@@ -457,7 +457,8 @@ Paper 限价单按限价成交。触发单在价格连续穿越时按触发价�
 `@nikopack/ti-triggers` 是无副作用求值器：输入定义、上一状态、事实快照和时间，输出状态迁移，不做 IO、不下单。`ti-trader` 用 `trigger-monitor.ts` 实现 `/monitor trigger add|list|remove|clear`。
 
 - 定义、运行状态、观测历史、冷却与通知记录按账户、模式、交易所、市场类型、报价币和持仓模式持久化；普通监控随会话退出停止。重启不补算停机期间未观察到的穿越，也不把停机时间计入持续成立时长。
-- 只读 `marketData.getTicker` 和持仓浮亏。价格事实用 ticker 时间戳；缺失或非法时间戳跳过。求值器将超过五分钟的观测视为 unknown，不触发。
+- 只读 `marketData.getTicker`、持仓浮亏和 market-lab 策略信号。价格事实用 ticker 时间戳；缺失或非法时间戳跳过。求值器将超过五分钟的观测视为 unknown，不触发。
+- `signal:<strategy>:<symbol>:<timeframe>` 由 market-lab 通过 `Symbol.for("ti.marketLab.signalProvider")` 提供：添加时校验策略、周期和标的格式；求值用会话已收盘 K 线，值为 `1`/`-1`/`0`，数据不足为 unknown。同一根 K 线收盘一分钟后得到的值缓存到下一根收盘，缓存键含监控作用域和策略定义。
 - 支持比较、穿越、窗口变化、时间、逻辑组合和嵌套 `stable_for`。窗口变化使用最长一小时的历史，取窗口起点之前最近且相差不超过 15 秒的样本；没有基准则 unknown，不以相邻两次采样冒充整个窗口。高频轮询按五秒桶保留样本，单事实最多 1024 个。
 - 双向持仓的 PnL 必须能唯一匹配；可用 `position_pnl_pct:BTC/USDT:USDT:LONG` 指定方向。普通命令不修改自主运行器拥有的 trigger。
 - 动作仅 `notify` 与 `wake_agent`。paper 交互会话可以 follow-up 唤醒；live 与 `--print` 只写入 `[trigger:id]` 消息（live 另发通知），`triggerTurn: false`。该消息是观察，不是交易授权或风控批准；awakened 之后的下单仍走确认与风控。
@@ -465,7 +466,7 @@ Paper 限价单按限价成交。触发单在价格连续穿越时按触发价�
 
 ## 13.9 多标的筛选与策略回放
 
-`market-lab` 使用当前会话的已收盘 K 线，缺少会话桥接时明确退回 Binance 公共现货数据。`/lab screen` 最多处理 8 个标的，各行保留来源、收盘时间、样本数、警告和错误，区分部分失败、全部失败及混合来源。`/lab replay` 最多使用 200 根 K 线，支持 `ema-cross`、`rsi-revert`、`macd-hist`。
+`market-lab` 使用当前会话的已收盘 K 线，缺少会话桥接时明确退回 Binance 公共现货数据。`/lab screen` 最多处理 8 个标的，各行保留来源、收盘时间、样本数、警告和错误，区分部分失败、全部失败及混合来源。`/lab replay` 最多使用 200 根 K 线，支持 `ema-cross`、`rsi-revert`、`macd-hist` 和已保存的规则策略（`save_strategy`：多/空规则组比较已收盘 K 线字段与指标，存于 `<agentDir>/market-lab/strategies.json`，不执行任意代码）。
 
 回放在信号 K 线收盘后，按下一根开盘价入场，在指定 K 线期限的收盘价退出；RSI 需要观察到进入极值区间，不能每根重复入场。收益百分数字段中 `10` 表示 `10%`；收益相加不等于账户或复利收益。零交易不能证明策略有效。
 

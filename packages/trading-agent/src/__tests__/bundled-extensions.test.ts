@@ -119,6 +119,9 @@ describe("bundled market-lab extension", () => {
 					"evaluate_strategy",
 					"screen_markets",
 					"simulate_rule",
+					"save_strategy",
+					"list_strategies",
+					"delete_strategy",
 					"show_market_view",
 				]),
 			);

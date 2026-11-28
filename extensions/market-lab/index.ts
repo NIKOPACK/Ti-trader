@@ -1,10 +1,25 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import {
+	biasSignalValue,
+	type CustomStrategy,
+	CustomStrategySchema,
+	defaultStrategyLimit,
+	evaluateCustomStrategy,
+	STRATEGY_NAME_PATTERN,
+	simulateCustomStrategy,
+	strategyPeriods,
+	strategyWarmup,
+	validateCustomStrategy,
+} from "./custom-strategies.ts";
+import {
 	type Candle,
 	calculateIndicators,
+	DEFAULT_CANDLE_LIMIT,
 	type IndicatorPeriods,
 	type IndicatorPoint,
+	MAX_CANDLES,
+	MIN_CANDLES,
 	resolveIndicatorPeriods,
 } from "./indicators.ts";
 import { registerMarketView, runChartCommand } from "./market-view.ts";
@@ -16,12 +31,13 @@ import {
 	type StrategyPreset,
 	simulateRule,
 } from "./strategies.ts";
+import { StrategyStore } from "./strategy-store.ts";
 
 const BINANCE_API = "https://api.binance.com";
 /** Shared with `packages/trading-agent/src/market-lab-bridge.ts` via `Symbol.for`. */
 export const MARKET_LAB_CANDLE_PROVIDER_KEY = Symbol.for("ti.marketLab.candleProvider");
-const MIN_CANDLES = 20;
-const MAX_CANDLES = 200;
+/** Shared with `packages/trading-agent/src/signal-facts.ts` via `Symbol.for`. */
+export const MARKET_LAB_SIGNAL_PROVIDER_KEY = Symbol.for("ti.marketLab.signalProvider");
 const REQUEST_TIMEOUT_MS = 10_000;
 const MAX_RESPONSE_BYTES = 256 * 1024;
 const TIMEFRAMES = new Set(["1m", "3m", "5m", "15m", "30m", "1h", "2h", "4h", "6h", "8h", "12h", "1d", "3d", "1w"]);
@@ -31,15 +47,20 @@ const periodSchema = Type.Optional(
 	Type.Integer({ minimum: 2, maximum: MAX_CANDLES, description: "Indicator period. Integer 2-200." }),
 );
 const presetSchema = Type.Optional(
-	Type.Union([Type.Literal("ema-cross"), Type.Literal("rsi-revert"), Type.Literal("macd-hist")], {
-		description: `Named analysis preset. Default ema-cross. One of ${STRATEGY_PRESETS.join(", ")}.`,
+	Type.String({
+		pattern: STRATEGY_NAME_PATTERN.source,
+		description: `Built-in preset (${STRATEGY_PRESETS.join(", ")}; default ema-cross) or a saved strategy name from list_strategies.`,
 	}),
 );
 const marketFields = {
 	symbol: Type.String({ description: 'Session market symbol, e.g. "BTC/USDT" or "BTC/USDT:USDT".' }),
 	timeframe: Type.Optional(Type.String({ description: "Binance interval, e.g. 1m, 15m, 1h, 4h, 1d. Default 1h." })),
 	limit: Type.Optional(
-		Type.Integer({ minimum: MIN_CANDLES, maximum: MAX_CANDLES, description: "Closed candles to use. Default 100." }),
+		Type.Integer({
+			minimum: MIN_CANDLES,
+			maximum: MAX_CANDLES,
+			description: "Closed candles to use. Default 100, or more when a saved strategy needs a longer warmup.",
+		}),
 	),
 };
 const indicatorSchema = Type.Object({
@@ -80,7 +101,8 @@ type MarketParams = {
 	symbol: string;
 	timeframe?: string;
 	limit?: number;
-	preset?: StrategyPreset;
+	/** Built-in preset or saved strategy name. */
+	preset?: string;
 	emaFast?: number;
 	emaSlow?: number;
 	rsiPeriod?: number;
@@ -91,8 +113,20 @@ type ScreenParams = {
 	symbols: string[];
 	timeframe?: string;
 	limit?: number;
-	preset?: StrategyPreset;
+	preset?: string;
 };
+const saveStrategySchema = Type.Object(
+	{
+		...CustomStrategySchema.properties,
+		replace: Type.Optional(
+			Type.Boolean({ description: "Overwrite a saved strategy with the same name. Default false." }),
+		),
+	},
+	{ additionalProperties: false },
+);
+const strategyNameSchema = Type.Object({
+	name: Type.String({ pattern: STRATEGY_NAME_PATTERN.source, description: "Saved strategy name." }),
+});
 
 export type MarketLabSource = {
 	venue: string;
@@ -143,7 +177,7 @@ function periodsFromParams(params: MarketParams): IndicatorPeriods {
 export function parseLabArgs(args: string): {
 	symbol?: string;
 	timeframe?: string;
-	preset?: StrategyPreset;
+	preset?: string;
 	limit?: number;
 	horizon?: number;
 	error?: string;
@@ -154,7 +188,7 @@ export function parseLabArgs(args: string): {
 export function parseReplayArgs(args: string): {
 	symbol?: string;
 	timeframe?: string;
-	preset?: StrategyPreset;
+	preset?: string;
 	limit?: number;
 	horizon?: number;
 	error?: string;
@@ -162,16 +196,24 @@ export function parseReplayArgs(args: string): {
 	return parseMarketArgs(args, true);
 }
 
-function usage(command: "signal" | "screen" | "replay" | "indicators" | "lab"): string {
+const STRATEGY_ARGUMENT = "[ema-cross|rsi-revert|macd-hist|<saved-strategy>]";
+
+function usage(command: "signal" | "screen" | "replay" | "indicators" | "strategies" | "lab"): string {
 	if (command === "screen") {
-		return "Usage: /lab screen BTC/USDT ETH/USDT [1h] [ema-cross|rsi-revert|macd-hist] [limit=20-200]";
+		return `Usage: /lab screen BTC/USDT ETH/USDT [1h] ${STRATEGY_ARGUMENT} [limit=20-200]`;
 	}
 	if (command === "replay") {
-		return "Usage: /lab replay BTC/USDT [1h] [ema-cross|rsi-revert|macd-hist] [limit=20-200] [horizon=1-20]";
+		return `Usage: /lab replay BTC/USDT [1h] ${STRATEGY_ARGUMENT} [limit=20-200] [horizon=1-20]`;
 	}
 	if (command === "indicators") return "Usage: /lab indicators BTC/USDT [1h] [limit=20-200]";
-	if (command === "signal") return "Usage: /lab signal BTC/USDT [1h] [ema-cross|rsi-revert|macd-hist] [limit=20-200]";
-	return "Usage: /lab indicators|signal|screen|replay|chart ...";
+	if (command === "signal") return `Usage: /lab signal BTC/USDT [1h] ${STRATEGY_ARGUMENT} [limit=20-200]`;
+	if (command === "strategies") return "Usage: /lab strategies [delete <name>]";
+	return "Usage: /lab indicators|signal|screen|replay|strategies|chart ...";
+}
+
+/** A lowercase name token is a preset or saved strategy: symbols contain "/" and timeframes start with a digit. */
+function isStrategyToken(part: string): boolean {
+	return STRATEGY_NAME_PATTERN.test(part);
 }
 
 function parseBoundedIntegerOption(
@@ -197,7 +239,7 @@ function parseMarketArgs(
 ): {
 	symbol?: string;
 	timeframe?: string;
-	preset?: StrategyPreset;
+	preset?: string;
 	limit?: number;
 	horizon?: number;
 	error?: string;
@@ -206,18 +248,18 @@ function parseMarketArgs(
 	if (parts.length === 0) return {};
 	const symbol = parts[0];
 	let timeframe: string | undefined;
-	let preset: StrategyPreset | undefined;
+	let preset: string | undefined;
 	let limit: number | undefined;
 	let horizon: number | undefined;
 	for (const part of parts.slice(1)) {
-		if (isStrategyPreset(part)) {
-			if (preset) return { error: usage(allowHorizon ? "replay" : "signal") };
-			preset = part;
-			continue;
-		}
 		if (TIMEFRAMES.has(part)) {
 			if (timeframe) return { error: usage(allowHorizon ? "replay" : "signal") };
 			timeframe = part;
+			continue;
+		}
+		if (isStrategyToken(part)) {
+			if (preset) return { error: usage(allowHorizon ? "replay" : "signal") };
+			preset = part;
 			continue;
 		}
 		const parsedLimit = parseBoundedIntegerOption(part, "limit", MIN_CANDLES, MAX_CANDLES);
@@ -240,7 +282,7 @@ function parseMarketArgs(
 	const parsed: {
 		symbol: string;
 		timeframe?: string;
-		preset?: StrategyPreset;
+		preset?: string;
 		limit?: number;
 		horizon?: number;
 	} = { symbol };
@@ -254,7 +296,7 @@ function parseMarketArgs(
 export function parseScreenArgs(args: string): {
 	symbols?: string[];
 	timeframe?: string;
-	preset?: StrategyPreset;
+	preset?: string;
 	limit?: number;
 	error?: string;
 } {
@@ -262,17 +304,17 @@ export function parseScreenArgs(args: string): {
 	if (parts.length === 0) return {};
 	const symbols: string[] = [];
 	let timeframe: string | undefined;
-	let preset: StrategyPreset | undefined;
+	let preset: string | undefined;
 	let limit: number | undefined;
 	for (const part of parts) {
-		if (isStrategyPreset(part)) {
-			if (preset) return { error: usage("screen") };
-			preset = part;
-			continue;
-		}
 		if (TIMEFRAMES.has(part)) {
 			if (timeframe) return { error: usage("screen") };
 			timeframe = part;
+			continue;
+		}
+		if (isStrategyToken(part)) {
+			if (preset) return { error: usage("screen") };
+			preset = part;
 			continue;
 		}
 		const parsedLimit = parseBoundedIntegerOption(part, "limit", MIN_CANDLES, MAX_CANDLES);
@@ -287,7 +329,7 @@ export function parseScreenArgs(args: string): {
 	}
 	if (symbols.length === 0) return { error: usage("screen") };
 	if (symbols.length > MAX_SCREEN_SYMBOLS) return { error: `Screen at most ${MAX_SCREEN_SYMBOLS} symbols` };
-	const parsed: { symbols: string[]; timeframe?: string; preset?: StrategyPreset; limit?: number } = { symbols };
+	const parsed: { symbols: string[]; timeframe?: string; preset?: string; limit?: number } = { symbols };
 	if (timeframe !== undefined) parsed.timeframe = timeframe;
 	if (preset !== undefined) parsed.preset = preset;
 	if (limit !== undefined) parsed.limit = limit;
@@ -314,6 +356,10 @@ function uniqueSymbols(symbols: string[]): { symbols: string[]; duplicates: stri
 	return { symbols: output, duplicates };
 }
 
+function timeframeDurationMs(timeframe: string): number {
+	return Number(timeframe.slice(0, -1)) * TIMEFRAME_UNITS_MS[timeframe.slice(-1)];
+}
+
 function resolveTimeframe(timeframe?: string): string {
 	const value = timeframe?.trim() || "1h";
 	if (!TIMEFRAMES.has(value)) throw new Error(`Unsupported timeframe: ${value}`);
@@ -321,7 +367,7 @@ function resolveTimeframe(timeframe?: string): string {
 }
 
 function resolveCandleLimit(limit?: number): number {
-	const value = limit === undefined ? 100 : limit;
+	const value = limit === undefined ? DEFAULT_CANDLE_LIMIT : limit;
 	if (!Number.isInteger(value) || value < MIN_CANDLES || value > MAX_CANDLES) {
 		throw new Error(`Invalid limit: integer ${MIN_CANDLES}-${MAX_CANDLES} required`);
 	}
@@ -417,7 +463,7 @@ function finalizeCandles(candles: Candle[], symbol: string, timeframe: string, s
 	for (let index = 1; index < candles.length; index++)
 		if (candles[index].timestamp <= candles[index - 1].timestamp)
 			throw new Error("Market data candles were not ordered");
-	const duration = Number(timeframe.slice(0, -1)) * TIMEFRAME_UNITS_MS[timeframe.slice(-1)];
+	const duration = timeframeDurationMs(timeframe);
 	const now = Date.now();
 	const closed = candles.filter((candle) => candle.timestamp + duration <= now).slice(-limit);
 	if (closed.length < MIN_CANDLES) throw new Error("Not enough closed candles for analysis");
@@ -504,11 +550,42 @@ function rounded(point: IndicatorPoint | undefined): Record<string, number | nul
 	return output;
 }
 
-async function analyze(params: MarketParams, signal?: AbortSignal) {
-	const preset: StrategyPreset = params.preset ?? "ema-cross";
-	if (params.preset !== undefined && !isStrategyPreset(params.preset)) {
-		throw new Error(`Unsupported strategy preset: ${params.preset}`);
-	}
+type StrategyChoice =
+	| { kind: "preset"; name: StrategyPreset }
+	| { kind: "saved"; name: string; strategy: CustomStrategy };
+
+let sharedStrategyStore: StrategyStore | undefined;
+
+/** One store per process, so tools, commands and trigger signals see the same saved strategies. */
+function defaultStrategyStore(): StrategyStore {
+	sharedStrategyStore ??= new StrategyStore();
+	return sharedStrategyStore;
+}
+
+function unknownStrategyMessage(name: string, store: StrategyStore): string {
+	const saved = store.list().map((strategy) => strategy.name);
+	return `Unknown strategy: ${name}. Built-in presets: ${STRATEGY_PRESETS.join(", ")}; saved strategies: ${saved.length > 0 ? saved.join(", ") : "none"}.`;
+}
+
+/** Resolve a built-in preset or a saved strategy; the default is ema-cross. */
+export function resolveStrategyChoice(
+	name: string | undefined,
+	store: StrategyStore = defaultStrategyStore(),
+): StrategyChoice {
+	const value = name ?? "ema-cross";
+	if (isStrategyPreset(value)) return { kind: "preset", name: value };
+	const strategy = STRATEGY_NAME_PATTERN.test(value) ? store.get(value) : undefined;
+	if (!strategy) throw new Error(unknownStrategyMessage(value, store));
+	return { kind: "saved", name: value, strategy };
+}
+
+/** An explicit limit is validated as given; a saved strategy defaults to enough candles for its warmup. */
+function sampleLimit(choice: StrategyChoice, limit: number | undefined, horizon = 0): number {
+	if (limit !== undefined || choice.kind === "preset") return resolveCandleLimit(limit);
+	return defaultStrategyLimit(choice.strategy, horizon);
+}
+
+async function analyzePreset(params: MarketParams, preset: StrategyPreset, signal?: AbortSignal) {
 	const periods = periodsFromParams(params);
 	const data = await fetchCandles(params, signal);
 	const points = calculateIndicators(data.candles, periods);
@@ -556,63 +633,121 @@ async function analyze(params: MarketParams, signal?: AbortSignal) {
 	};
 }
 
+async function analyzeSaved(params: MarketParams, strategy: CustomStrategy, signal?: AbortSignal) {
+	const periods = strategyPeriods(strategy);
+	const limit = params.limit === undefined ? defaultStrategyLimit(strategy) : params.limit;
+	const data = await fetchCandles({ ...params, limit }, signal);
+	const points = calculateIndicators(data.candles, periods);
+	const latest = points.at(-1);
+	if (!latest) throw new Error("Unable to calculate indicators");
+	const evaluation = evaluateCustomStrategy(points, data.candles, strategy, periods);
+	const warnings = [sourceWarning(data.source), ...evaluation.warnings];
+	const required = strategyWarmup(strategy, periods) + 1;
+	if (data.candles.length < required) {
+		warnings.push(
+			`${strategy.name} needs ${required} closed candles to detect a signal change; ${data.candles.length} were available.`,
+		);
+	}
+	return {
+		source: data.source,
+		symbol: data.symbol,
+		timeframe: data.timeframe,
+		candleCount: data.candles.length,
+		startedAt: data.startedAt,
+		closedThrough: data.closedThrough,
+		preset: strategy.name,
+		periods,
+		latest: { close: latest.close, ...rounded(latest) },
+		recentRange: {
+			high: evaluation.invalidationCandidates.bearish,
+			low: evaluation.invalidationCandidates.bullish,
+		},
+		bias: evaluation.bias,
+		event: evaluation.event,
+		confidence: evaluation.confidence,
+		signals: evaluation.signals,
+		reasons: evaluation.reasons,
+		invalidationCandidates: evaluation.invalidationCandidates,
+		warnings,
+	};
+}
+
+function analyzeChoice(params: MarketParams, choice: StrategyChoice, signal?: AbortSignal) {
+	return choice.kind === "saved"
+		? analyzeSaved(params, choice.strategy, signal)
+		: analyzePreset(params, choice.name, signal);
+}
+
+async function analyze(params: MarketParams, signal?: AbortSignal, store: StrategyStore = defaultStrategyStore()) {
+	return analyzeChoice(params, resolveStrategyChoice(params.preset, store), signal);
+}
+
 function screenRank(event: string | undefined, error?: string): number {
 	if (error) return 100;
-	if (event === "cross-up" || event === "cross-down") return 0;
+	if (event === "cross-up" || event === "cross-down" || event === "long-entry" || event === "short-entry") return 0;
 	if (event === "oversold" || event === "overbought") return 1;
-	if (event === "above" || event === "below") return 2;
-	if (event === "equal" || event === "mid-range") return 3;
+	if (event === "above" || event === "below" || event === "long-active" || event === "short-active") return 2;
+	if (event === "equal" || event === "mid-range" || event === "no-signal" || event === "conflict") return 3;
 	return 4;
 }
 
-async function screenMarkets(params: ScreenParams, signal?: AbortSignal) {
+/** Concurrent symbol reads per scan; each read still has its own timeout and the caller's cancellation. */
+const SCREEN_CONCURRENCY = 4;
+
+type ScreenRow = {
+	symbol: string;
+	source?: MarketLabSource;
+	timeframe?: string;
+	closedThrough?: string;
+	candleCount?: number;
+	close?: number;
+	bias?: string;
+	event?: string;
+	confidence?: string;
+	reasons?: string[];
+	warnings?: string[];
+	error?: string;
+};
+
+async function screenMarkets(
+	params: ScreenParams,
+	signal?: AbortSignal,
+	store: StrategyStore = defaultStrategyStore(),
+) {
 	if (!Array.isArray(params.symbols)) throw new Error("symbols must be an array");
 	const { symbols, duplicates } = uniqueSymbols(params.symbols);
 	const timeframe = resolveTimeframe(params.timeframe);
-	const limit = resolveCandleLimit(params.limit);
-	const preset: StrategyPreset = params.preset ?? "ema-cross";
-	if (params.preset !== undefined && !isStrategyPreset(params.preset)) {
-		throw new Error(`Unsupported strategy preset: ${params.preset}`);
-	}
-	const rows: Array<{
-		symbol: string;
-		source?: MarketLabSource;
-		timeframe?: string;
-		closedThrough?: string;
-		candleCount?: number;
-		close?: number;
-		bias?: string;
-		event?: string;
-		confidence?: string;
-		reasons?: string[];
-		warnings?: string[];
-		error?: string;
-	}> = [];
-	for (const symbol of symbols) {
-		if (signal?.aborted) throw new Error("Market data request timed out or was cancelled");
-		try {
-			const result = await analyze({ symbol, timeframe, limit, preset }, signal);
-			rows.push({
-				source: result.source,
-				symbol: result.symbol,
-				timeframe: result.timeframe,
-				closedThrough: result.closedThrough,
-				candleCount: result.candleCount,
-				close: result.latest.close,
-				bias: result.bias,
-				event: result.event,
-				confidence: result.confidence,
-				reasons: result.reasons,
-				warnings: result.warnings,
-			});
-		} catch (error) {
+	const choice = resolveStrategyChoice(params.preset, store);
+	const limit = sampleLimit(choice, params.limit);
+	const rows: ScreenRow[] = new Array(symbols.length);
+	let next = 0;
+	const scan = async (): Promise<void> => {
+		while (next < symbols.length) {
+			const index = next++;
+			const symbol = symbols[index];
 			if (signal?.aborted) throw new Error("Market data request timed out or was cancelled");
-			rows.push({
-				symbol,
-				error: error instanceof Error ? error.message : String(error),
-			});
+			try {
+				const result = await analyzeChoice({ symbol, timeframe, limit }, choice, signal);
+				rows[index] = {
+					source: result.source,
+					symbol: result.symbol,
+					timeframe: result.timeframe,
+					closedThrough: result.closedThrough,
+					candleCount: result.candleCount,
+					close: result.latest.close,
+					bias: result.bias,
+					event: result.event,
+					confidence: result.confidence,
+					reasons: result.reasons,
+					warnings: result.warnings,
+				};
+			} catch (error) {
+				if (signal?.aborted) throw new Error("Market data request timed out or was cancelled");
+				rows[index] = { symbol, error: error instanceof Error ? error.message : String(error) };
+			}
 		}
-	}
+	};
+	await Promise.all(Array.from({ length: Math.min(SCREEN_CONCURRENCY, symbols.length) }, scan));
 	rows.sort((left, right) => {
 		const rank = screenRank(left.event, left.error) - screenRank(right.event, right.error);
 		if (rank !== 0) return rank;
@@ -647,7 +782,7 @@ async function screenMarkets(params: ScreenParams, signal?: AbortSignal) {
 		status,
 		timeframe,
 		limit,
-		preset,
+		preset: choice.name,
 		requested: params.symbols.length,
 		scanned: symbols.length,
 		failed,
@@ -661,16 +796,16 @@ function roundedNumber(value: number | null): number | null {
 	return value === null ? null : Number(value.toFixed(8));
 }
 
-async function replayRule(params: MarketParams, signal?: AbortSignal) {
-	const preset: StrategyPreset = params.preset ?? "ema-cross";
-	if (params.preset !== undefined && !isStrategyPreset(params.preset)) {
-		throw new Error(`Unsupported strategy preset: ${params.preset}`);
-	}
+async function replayRule(params: MarketParams, signal?: AbortSignal, store: StrategyStore = defaultStrategyStore()) {
+	const choice = resolveStrategyChoice(params.preset, store);
 	const horizon = resolveReplayHorizon(params.horizon);
-	const periods = periodsFromParams(params);
-	const data = await fetchCandles(params, signal);
+	const periods = choice.kind === "saved" ? strategyPeriods(choice.strategy) : periodsFromParams(params);
+	const data = await fetchCandles({ ...params, limit: sampleLimit(choice, params.limit, horizon) }, signal);
 	const points = calculateIndicators(data.candles, periods);
-	const replay = simulateRule(points, data.candles, preset, periods, horizon);
+	const replay =
+		choice.kind === "saved"
+			? simulateCustomStrategy(points, data.candles, choice.strategy, horizon, periods)
+			: simulateRule(points, data.candles, choice.name, periods, horizon);
 	return {
 		source: data.source,
 		symbol: data.symbol,
@@ -678,7 +813,7 @@ async function replayRule(params: MarketParams, signal?: AbortSignal) {
 		startedAt: data.startedAt,
 		closedThrough: data.closedThrough,
 		periods,
-		preset: replay.preset,
+		preset: replay.strategy,
 		horizon: replay.horizon,
 		candleCount: replay.candleCount,
 		tradeCount: replay.tradeCount,
@@ -703,7 +838,103 @@ async function replayRule(params: MarketParams, signal?: AbortSignal) {
 	};
 }
 
-export default function marketLabExtension(pi: ExtensionAPI): void {
+const SIGNAL_FACT_FORMAT = "signal:<strategy>:<symbol>:<timeframe>";
+
+function listStrategies(store: StrategyStore) {
+	return {
+		presets: [...STRATEGY_PRESETS],
+		strategies: store.list().map((strategy) => ({
+			...strategy,
+			minimumCandles: strategyWarmup(strategy) + 1,
+			defaultLimit: defaultStrategyLimit(strategy),
+		})),
+		signalFact: `${SIGNAL_FACT_FORMAT}: 1 long, -1 short, 0 neither, on the latest closed candle. Use it in /monitor trigger conditions.`,
+	};
+}
+
+export interface MarketLabSignalRequest {
+	strategy: string;
+	symbol: string;
+	timeframe: string;
+	/** Opaque market-data scope chosen by the caller; cached values are never shared across scopes. */
+	scope?: string;
+	signal?: AbortSignal;
+}
+
+export interface MarketLabSignal {
+	/** 1 long (bullish), -1 short (bearish), 0 neither; undefined while the closed candles cannot decide. */
+	value: -1 | 0 | 1 | undefined;
+	closedThrough: string;
+	source: MarketLabSource;
+}
+
+export interface MarketLabSignalProvider {
+	/** Throws a user-facing error for an unknown strategy, an unsupported timeframe or a malformed symbol. */
+	validate(request: Pick<MarketLabSignalRequest, "strategy" | "symbol" | "timeframe">): void;
+	evaluate(request: MarketLabSignalRequest): Promise<MarketLabSignal>;
+}
+
+/** Recently closed candles may still be revised by the venue, so a signal is cached only after they settle. */
+const SIGNAL_SETTLE_MS = 60_000;
+const SIGNAL_CACHE_LIMIT = 128;
+
+/**
+ * Strategy signals for durable triggers. A closed-candle signal cannot change before the next candle closes,
+ * so a value is reused until then instead of reloading candles on every trigger poll.
+ */
+export function createSignalProvider(
+	store: StrategyStore = defaultStrategyStore(),
+	now: () => number = Date.now,
+): MarketLabSignalProvider {
+	const cache = new Map<string, { value: MarketLabSignal; validUntil: number }>();
+	const resolve = (request: Pick<MarketLabSignalRequest, "strategy" | "symbol" | "timeframe">) => {
+		const choice = resolveStrategyChoice(request.strategy, store);
+		const timeframe = resolveTimeframe(request.timeframe);
+		const symbol = request.symbol.trim().toUpperCase();
+		// fetchCandles applies the same symbol check; validating here reports a malformed trigger up front.
+		if (getMarketLabCandleProvider()) sessionSymbol(symbol);
+		else binanceSymbol(symbol);
+		return { choice, timeframe, symbol };
+	};
+	return {
+		validate(request) {
+			resolve(request);
+		},
+		async evaluate(request) {
+			const { choice, timeframe, symbol } = resolve(request);
+			const key = JSON.stringify([
+				request.scope ?? "",
+				choice.kind === "saved" ? choice.strategy : choice.name,
+				symbol,
+				timeframe,
+			]);
+			const cached = cache.get(key);
+			if (cached && now() < cached.validUntil) return cached.value;
+			cache.delete(key);
+			const result = await analyzeChoice({ symbol, timeframe }, choice, request.signal);
+			const value: MarketLabSignal = {
+				value: biasSignalValue(result.bias),
+				closedThrough: result.closedThrough,
+				source: result.source,
+			};
+			const closedAt = Date.parse(result.closedThrough);
+			const validUntil = closedAt + timeframeDurationMs(timeframe);
+			const time = now();
+			if (time >= closedAt + SIGNAL_SETTLE_MS && time < validUntil) {
+				cache.set(key, { value, validUntil });
+				for (const oldest of cache.keys()) {
+					if (cache.size <= SIGNAL_CACHE_LIMIT) break;
+					cache.delete(oldest);
+				}
+			}
+			return value;
+		},
+	};
+}
+
+function registerMarketLab(pi: ExtensionAPI, store: StrategyStore): void {
+	const holders = globalThis as Record<PropertyKey, unknown>;
+	holders[MARKET_LAB_SIGNAL_PROVIDER_KEY] = createSignalProvider(store);
 	const register = (
 		name: string,
 		description: string,
@@ -747,34 +978,84 @@ export default function marketLabExtension(pi: ExtensionAPI): void {
 	);
 	register(
 		"evaluate_strategy",
-		"Evaluate a named read-only preset (ema-cross, rsi-revert, macd-hist). Never places an order.",
+		"Evaluate a built-in preset (ema-cross, rsi-revert, macd-hist) or a saved strategy on the latest closed candle. Read-only; never places an order.",
 		strategySchema,
-		analyze,
+		(params, signal) => analyze(params, signal, store),
 	);
 	pi.registerTool({
 		name: "screen_markets",
 		label: "screen_markets",
-		description: "Read-only scan of up to 8 session-market symbols with a named preset. Does not execute trades.",
+		description:
+			"Read-only scan of up to 8 session-market symbols with a built-in preset or saved strategy. Does not execute trades.",
 		parameters: screenSchema,
 		async execute(_id, params, signal) {
-			return jsonResult(await screenMarkets(params as ScreenParams, signal));
+			return jsonResult(await screenMarkets(params as ScreenParams, signal, store));
 		},
 	});
 	pi.registerTool({
 		name: "simulate_rule",
 		label: "simulate_rule",
 		description:
-			"Replay a named preset on this session's closed klines (same source as get_klines). Not a backtest and never places an order.",
+			"Replay a built-in preset or saved strategy on this session's closed klines (same source as get_klines). Not a backtest and never places an order.",
 		parameters: replaySchema,
 		async execute(_id, params, signal) {
-			return jsonResult(await replayRule(params as MarketParams, signal));
+			return jsonResult(await replayRule(params as MarketParams, signal, store));
+		},
+	});
+	pi.registerTool({
+		name: "save_strategy",
+		label: "save_strategy",
+		description:
+			"Save a named rule strategy: long and/or short rule groups over closed-candle prices and indicators. Saved names work in evaluate_strategy, screen_markets, simulate_rule and signal:<strategy>:<symbol>:<timeframe> trigger facts. Stores a definition only; never places an order.",
+		parameters: saveStrategySchema,
+		async execute(_id, params) {
+			const { replace, ...definition } = params;
+			const strategy = validateCustomStrategy(definition);
+			if (replace !== true && store.get(strategy.name)) {
+				throw new Error(`Strategy ${strategy.name} already exists; pass replace=true to overwrite it`);
+			}
+			const { replaced } = store.save(strategy);
+			return jsonResult({
+				saved: strategy.name,
+				replaced,
+				strategy,
+				minimumCandles: strategyWarmup(strategy) + 1,
+				defaultLimit: defaultStrategyLimit(strategy),
+				signalFact: `signal:${strategy.name}:<symbol>:<timeframe>`,
+				warnings: [
+					"Saved a definition only; no order was created.",
+					"Replay it with simulate_rule before relying on it; replay is not a backtest.",
+				],
+			});
+		},
+	});
+	pi.registerTool({
+		name: "list_strategies",
+		label: "list_strategies",
+		description: "List built-in presets and saved rule strategies with their rules and candle requirements.",
+		parameters: Type.Object({}),
+		async execute() {
+			return jsonResult(listStrategies(store));
+		},
+	});
+	pi.registerTool({
+		name: "delete_strategy",
+		label: "delete_strategy",
+		description: "Delete a saved rule strategy. Triggers on its signal facts then report an unknown value.",
+		parameters: strategyNameSchema,
+		async execute(_id, params) {
+			if (!store.delete(params.name)) throw new Error(`Saved strategy not found: ${params.name}`);
+			return jsonResult({
+				deleted: params.name,
+				warnings: [`Triggers on signal:${params.name}:... now report an unknown value.`],
+			});
 		},
 	});
 	registerMarketView(pi);
 	pi.registerCommand("lab", {
-		description: "Read-only market analysis: /lab indicators|signal|screen|replay|chart ...",
+		description: "Read-only market analysis: /lab indicators|signal|screen|replay|strategies|chart ...",
 		getArgumentCompletions: (prefix) => {
-			const items = ["indicators", "signal", "screen", "replay", "chart"]
+			const items = ["indicators", "signal", "screen", "replay", "strategies", "chart"]
 				.filter((name) => name.startsWith(prefix))
 				.map((name) => ({ value: name, label: name }));
 			return items.length > 0 ? items : null;
@@ -788,11 +1069,23 @@ export default function marketLabExtension(pi: ExtensionAPI): void {
 				await runChartCommand(rest, ctx);
 				return;
 			}
+			if (command === "strategies") {
+				if (!rest) return ctx.ui.notify(JSON.stringify(listStrategies(store), null, 2), "info");
+				const [action, name, extra] = rest.split(/\s+/);
+				if (action !== "delete" || !name || extra !== undefined)
+					return ctx.ui.notify(usage("strategies"), "warning");
+				return store.delete(name)
+					? ctx.ui.notify(`Deleted saved strategy ${name}`, "info")
+					: ctx.ui.notify(`Saved strategy not found: ${name}`, "warning");
+			}
 			if (command === "screen") {
 				const parsed = parseScreenArgs(rest);
 				if (parsed.error) return ctx.ui.notify(parsed.error, "warning");
 				if (!parsed.symbols || parsed.symbols.length === 0) {
 					return ctx.ui.notify(usage("screen"), "warning");
+				}
+				if (parsed.preset !== undefined && !isKnownStrategy(parsed.preset, store)) {
+					return ctx.ui.notify(unknownStrategyMessage(parsed.preset, store), "warning");
 				}
 				const result = await screenMarkets(
 					{
@@ -802,6 +1095,7 @@ export default function marketLabExtension(pi: ExtensionAPI): void {
 						limit: parsed.limit,
 					},
 					ctx.signal,
+					store,
 				);
 				return ctx.ui.notify(
 					JSON.stringify(result, null, 2),
@@ -812,32 +1106,46 @@ export default function marketLabExtension(pi: ExtensionAPI): void {
 				const parsed = parseMarketArgs(rest, command === "replay");
 				if (parsed.error) return ctx.ui.notify(parsed.error, "warning");
 				if (!parsed.symbol) return ctx.ui.notify(usage(command), "warning");
+				const preset = command === "indicators" ? undefined : parsed.preset;
+				if (preset !== undefined && !isKnownStrategy(preset, store)) {
+					return ctx.ui.notify(unknownStrategyMessage(preset, store), "warning");
+				}
 				const result =
 					command === "replay"
 						? await replayRule(
 								{
 									symbol: parsed.symbol,
 									timeframe: parsed.timeframe,
-									preset: parsed.preset,
+									preset,
 									limit: parsed.limit,
 									horizon: parsed.horizon,
 								},
 								ctx.signal,
+								store,
 							)
 						: await analyze(
-								{
-									symbol: parsed.symbol,
-									timeframe: parsed.timeframe,
-									preset: command === "signal" ? parsed.preset : undefined,
-									limit: parsed.limit,
-								},
+								{ symbol: parsed.symbol, timeframe: parsed.timeframe, preset, limit: parsed.limit },
 								ctx.signal,
+								store,
 							);
 				return ctx.ui.notify(JSON.stringify(result, null, 2), "info");
 			}
 			return ctx.ui.notify(usage("lab"), "warning");
 		},
 	});
+}
+
+function isKnownStrategy(name: string, store: StrategyStore): boolean {
+	return isStrategyPreset(name) || store.get(name) !== undefined;
+}
+
+/** Register market-lab with its own strategy store, for tests and embedders. */
+export function createMarketLabExtension(options: { store?: StrategyStore } = {}): (pi: ExtensionAPI) => void {
+	return (pi) => registerMarketLab(pi, options.store ?? defaultStrategyStore());
+}
+
+export default function marketLabExtension(pi: ExtensionAPI): void {
+	registerMarketLab(pi, defaultStrategyStore());
 }
 
 export {
@@ -851,4 +1159,5 @@ export {
 	STRATEGY_PRESETS,
 	simulateRule,
 } from "./strategies.ts";
+export { StrategyStore } from "./strategy-store.ts";
 export { analyze, binanceSymbol, fetchCandles, replayRule, screenMarkets, sessionSymbol };

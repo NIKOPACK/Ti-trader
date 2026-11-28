@@ -13,6 +13,8 @@
     "index.ts",
     "indicators.ts",
     "strategies.ts",
+    "custom-strategies.ts",
+    "strategy-store.ts",
     "market-view.ts",
     "chart-component.ts",
     "renderer.ts"

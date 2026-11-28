@@ -286,7 +286,7 @@ Unreleased 源码中的 `/paper reset` 在确认后重建当前交易所、计�
 
 ## 持久化监控与实验性触发器
 
-`/monitor trigger add|list|remove|clear` 的定义、状态、观测基线、冷却和通知标识存入 `monitoring-state.json`，按实际账户、模式、交易所、市场、报价币和持仓模式隔离。求值只读价格与持仓，不会直接下单。缺失、非法或超过五分钟的行情时间戳视为未知，不补算未观测到的跨越。
+`/monitor trigger add|list|remove|clear` 的定义、状态、观测基线、冷却和通知标识存入 `monitoring-state.json`，按实际账户、模式、交易所、市场、报价币和持仓模式隔离。事实支持 `price:SYMBOL`、`position_pnl_pct:SYMBOL[:LONG|SHORT]`，以及 market-lab 策略信号 `signal:<strategy>:<symbol>:<timeframe>`（做多 `1`、做空 `-1`、都不成立 `0`，见 [market-lab README](../../extensions/market-lab/README.md#策略信号与触发器)）。求值只读价格、持仓与已收盘 K 线，不会直接下单。缺失、非法或超过五分钟的行情时间戳视为未知，不补算未观测到的跨越。
 
 通知通过有界待发送队列交付，携带稳定的 `monitoringEventId`；租约为 30 秒，事件五分钟后过期，过期事件只保留诊断信息，不补执行动作。同一作用域最多保留 256 条通知，终态通知按七天期限清理。
 
@@ -345,7 +345,7 @@ src/
 
 packages/trading-engine/  独立交易引擎：规范化合约、ccxt/paper 适配器、规划、风控和保护逻辑
 extensions/
-  market-lab/           默认只读量化与图表（指标、筛选、回放、show_market_view，/lab）
+  market-lab/           默认只读量化与图表（指标、自定义策略、策略信号、筛选、回放、show_market_view，/lab）
   market-research/      按需加载的市场研究子代理（TI_MARKET_RESEARCH）
   subagent/             按需加载的只读隔离子代理（TI_SUBAGENT）
   web-search/           按需加载的公开互联网研究（TAVILY_API_KEY）

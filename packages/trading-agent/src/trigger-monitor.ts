@@ -22,9 +22,16 @@ import {
 	type MonitoringScope,
 	type MonitoringStore,
 	monitoringScopeForRuntime,
+	monitoringScopeKey,
 	recordMonitoringObservation,
 	type StoredTrigger,
 } from "./monitoring-state.ts";
+import {
+	getMarketLabSignalProvider,
+	parseSignalFactKey,
+	SIGNAL_FACT_PREFIX,
+	type SignalFactKey,
+} from "./signal-facts.ts";
 import { errorMessage } from "./tools/format.ts";
 import {
 	collectTriggerFactKeys,
@@ -48,6 +55,10 @@ function validateMonitorFactKeys(condition: Condition): void {
 			if (condition.fact.key.slice("price:".length).trim() === "") throw new Error("price fact symbol is required");
 		} else if (condition.fact.key.startsWith("position_pnl_pct:")) {
 			parsePositionPnlFactKey(condition.fact.key);
+		} else if (condition.fact.key.startsWith(SIGNAL_FACT_PREFIX)) {
+			const provider = getMarketLabSignalProvider();
+			if (!provider) throw new Error("signal facts need the market-lab extension, which is not loaded");
+			provider.validate(parseSignalFactKey(condition.fact.key));
 		} else throw new Error(`unsupported fact key "${condition.fact.key}"`);
 	}
 	if ("conditions" in condition) for (const child of condition.conditions) validateMonitorFactKeys(child);
@@ -172,6 +183,7 @@ export function createTriggerMonitorExtension(options: TriggerMonitorOptions = {
 			engine: TradingEngine,
 			marketData: MarketData,
 			isCurrent: () => boolean,
+			scope: MonitoringScope,
 		): Promise<{ facts: FactSnapshot; failed: boolean } | undefined> => {
 			const requestedKeys = [...keys];
 			const facts: Record<string, FactValue> = {};
@@ -184,6 +196,45 @@ export function createTriggerMonitorExtension(options: TriggerMonitorOptions = {
 				console.error(`[trigger monitor] ${message}`);
 				warning(ctx, message);
 			};
+			const warnOnce = (key: string, message: string): void => {
+				failed = true;
+				if (warnedFactKeys.has(key)) return;
+				warnedFactKeys.add(key);
+				warning(ctx, message);
+			};
+			// Strategy signals load candles, so they are evaluated together; market-lab reuses a value
+			// until the next candle closes.
+			const signals = new Map<string, { value: number; observedAt: number }>();
+			const signalKeys = requestedKeys.filter((key) => key.startsWith(SIGNAL_FACT_PREFIX));
+			const signalProvider = signalKeys.length > 0 ? getMarketLabSignalProvider() : undefined;
+			if (signalKeys.length > 0 && !signalProvider) {
+				warnOnce(SIGNAL_FACT_PREFIX, "market-lab is not loaded; signal facts are unknown");
+			} else if (signalProvider) {
+				const scopeKey = monitoringScopeKey(scope);
+				await Promise.all(
+					signalKeys.map(async (key) => {
+						let request: SignalFactKey;
+						try {
+							request = parseSignalFactKey(key);
+							signalProvider.validate(request);
+						} catch (error) {
+							warnOnce(key, `signal fact "${key}": ${errorMessage(error)}; its value is unknown`);
+							return;
+						}
+						try {
+							const result = await signalProvider.evaluate({ ...request, scope: scopeKey });
+							if (result.value === undefined) {
+								warnOnce(key, `signal fact "${key}" has too few closed candles; its value is unknown`);
+								return;
+							}
+							signals.set(key, { value: result.value, observedAt: Date.now() });
+						} catch (error) {
+							if (isCurrent()) report(key, error);
+						}
+					}),
+				);
+				if (!isCurrent()) return undefined;
+			}
 			let positions: Awaited<ReturnType<TradingEngine["getPositions"]>> | undefined;
 			let positionsObservedAt: number | undefined;
 			if (requestedKeys.some((key) => key.startsWith("position_pnl_pct:"))) {
@@ -228,6 +279,9 @@ export function createTriggerMonitorExtension(options: TriggerMonitorOptions = {
 					}
 					value = matches[0]?.unrealizedPnlPct;
 					observedAt = positionsObservedAt;
+				} else if (key.startsWith(SIGNAL_FACT_PREFIX)) {
+					value = signals.get(key)?.value;
+					observedAt = signals.get(key)?.observedAt;
 				} else {
 					failed = true;
 					if (!warnedFactKeys.has(key)) {
@@ -317,7 +371,7 @@ export function createTriggerMonitorExtension(options: TriggerMonitorOptions = {
 				const keys = new Set<string>();
 				for (const trigger of triggers)
 					if (trigger.state.status === "active") collectTriggerFactKeys(trigger.definition.when, keys);
-				const collected = await factsFor(keys, ctx, engine, marketData, isCurrent);
+				const collected = await factsFor(keys, ctx, engine, marketData, isCurrent, capturedScope);
 				if (!collected || !isCurrent()) return;
 				const now = Date.now();
 				const freshDeliveries = new Set<string>();
