@@ -1,6 +1,8 @@
 import { type ChildProcess, fork } from "node:child_process";
-import { resolve } from "node:path";
+import { readFileSync } from "node:fs";
+import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { findEnvKeys } from "@earendil-works/pi-ai/compat";
 import type { ExecutionScope } from "@nikopack/ti-trading-engine";
 import type { TSchema } from "typebox";
 import type { AutonomousConfig } from "./config.ts";
@@ -18,15 +20,103 @@ export interface ModelWorkerRequest {
 export type ModelWorkerMessage =
 	| { kind: "tool"; id: string; ordinal: number; name: string; args: unknown }
 	| { kind: "done"; text: string }
+	/** Tokens and cost (from model pricing) spent by this decision, sent before `done` or after a failure. */
+	| { kind: "usage"; tokens: number; cost: number }
 	| { kind: "error"; reason: string }
 	| { kind: "service-failure"; source: string; reason: string };
 
 /** Isolated children escalate to SIGKILL after 2s; the worker must outlive that watchdog. */
 export const WORKER_FORCE_KILL_MS = 4_000;
 
-export function modelWorkerEnvironment(env = process.env): NodeJS.ProcessEnv {
+/** Proxy and CA settings, so the worker reaches its model provider the same way the supervisor does. */
+const NETWORK_ENVIRONMENT = [
+	"HTTP_PROXY",
+	"HTTPS_PROXY",
+	"NO_PROXY",
+	"ALL_PROXY",
+	"http_proxy",
+	"https_proxy",
+	"no_proxy",
+	"all_proxy",
+	"NODE_EXTRA_CA_CERTS",
+	"NODE_USE_ENV_PROXY",
+];
+
+/** Ambient cloud credentials pi-ai reads for these providers; they are not API key variables. */
+const AMBIENT_PROVIDER_ENVIRONMENT: Record<string, readonly string[]> = {
+	"amazon-bedrock": [
+		"AWS_ACCESS_KEY_ID",
+		"AWS_SECRET_ACCESS_KEY",
+		"AWS_SESSION_TOKEN",
+		"AWS_REGION",
+		"AWS_DEFAULT_REGION",
+		"AWS_PROFILE",
+		"AWS_CONFIG_FILE",
+		"AWS_SHARED_CREDENTIALS_FILE",
+		"AWS_BEARER_TOKEN_BEDROCK",
+		"AWS_WEB_IDENTITY_TOKEN_FILE",
+		"AWS_ROLE_ARN",
+		"AWS_CONTAINER_CREDENTIALS_FULL_URI",
+		"AWS_CONTAINER_CREDENTIALS_RELATIVE_URI",
+		"AWS_CONTAINER_AUTHORIZATION_TOKEN",
+	],
+	"google-vertex": ["GOOGLE_APPLICATION_CREDENTIALS", "GOOGLE_CLOUD_PROJECT", "GOOGLE_CLOUD_LOCATION"],
+	azure: [
+		"AZURE_OPENAI_BASE_URL",
+		"AZURE_OPENAI_RESOURCE_NAME",
+		"AZURE_OPENAI_API_VERSION",
+		"AZURE_OPENAI_DEPLOYMENT_NAME_MAP",
+	],
+};
+
+/**
+ * Variables a custom provider in models.json interpolates into its API key or headers (`$NAME` / `${NAME}`).
+ * A missing or unreadable file names none; the worker then reports the provider's own auth error.
+ */
+export function modelsJsonEnvironmentNames(modelsPath: string, provider: string): string[] {
+	let config: unknown;
+	try {
+		config = JSON.parse(readFileSync(modelsPath, "utf8"));
+	} catch {
+		return [];
+	}
+	const providers =
+		config && typeof config === "object" && "providers" in config
+			? (config.providers as Record<string, unknown>)
+			: {};
+	const entry = providers?.[provider];
+	if (!entry || typeof entry !== "object") return [];
+	const values = [
+		"apiKey" in entry ? entry.apiKey : undefined,
+		...("headers" in entry && entry.headers && typeof entry.headers === "object" ? Object.values(entry.headers) : []),
+	];
+	const names = new Set<string>();
+	for (const value of values) {
+		if (typeof value !== "string") continue;
+		for (const match of value.replaceAll("$$", "").matchAll(/\$\{?([A-Za-z_][A-Za-z0-9_]*)\}?/g)) names.add(match[1]);
+	}
+	return [...names];
+}
+
+/**
+ * The worker gets an allowlisted environment: never exchange credentials. Besides the fixed research settings it
+ * receives the configured provider's API key variables (per pi-ai and its models.json entry), its ambient cloud
+ * credentials and proxy settings.
+ */
+export function modelWorkerEnvironment(
+	provider: string,
+	env = process.env,
+	modelsJsonNames: readonly string[] = [],
+): NodeJS.ProcessEnv {
 	const selected: NodeJS.ProcessEnv = {};
 	for (const name of [
+		...NETWORK_ENVIRONMENT,
+		...modelsJsonNames,
+		...(findEnvKeys(
+			provider,
+			Object.fromEntries(Object.entries(env).filter((entry): entry is [string, string] => entry[1] !== undefined)),
+		) ?? []),
+		...(AMBIENT_PROVIDER_ENVIRONMENT[provider] ?? []),
 		"HOME",
 		"PATH",
 		"TMPDIR",
@@ -74,7 +164,11 @@ export class ModelProcess implements AutonomousModel {
 		);
 		const child = fork(file, [], {
 			cwd: this.agentDir,
-			env: modelWorkerEnvironment(),
+			env: modelWorkerEnvironment(
+				this.config.provider,
+				process.env,
+				modelsJsonEnvironmentNames(join(this.agentDir, "models.json"), this.config.provider),
+			),
 			stdio: ["ignore", "ignore", "ignore", "ipc"],
 			serialization: "json",
 		});
@@ -107,6 +201,15 @@ export class ModelProcess implements AutonomousModel {
 						)
 					) {
 						this.tools.recordServiceFailure(event.source, event.reason);
+						return;
+					}
+					if (event.kind === "usage") {
+						if (
+							[event.tokens, event.cost].every(
+								(value) => typeof value === "number" && Number.isFinite(value) && value >= 0,
+							)
+						)
+							this.tools.recordModelUsage({ tokens: event.tokens, cost: event.cost });
 						return;
 					}
 					if (event.kind === "done" && typeof event.text === "string") {

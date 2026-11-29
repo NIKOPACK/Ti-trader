@@ -23,7 +23,39 @@ const nested: Condition = {
 	},
 };
 
+/** `$ref` targets that do not exist in the document they appear in (JSON Schema resolves them from the root). */
+function unresolvedRefs(root: unknown): string[] {
+	const missing: string[] = [];
+	const visit = (node: unknown): void => {
+		if (!node || typeof node !== "object") return;
+		if (Array.isArray(node)) {
+			for (const item of node) visit(item);
+			return;
+		}
+		const record = node as Record<string, unknown>;
+		if (typeof record.$ref === "string") {
+			const target = record.$ref
+				.replace(/^#\//, "")
+				.split("/")
+				.reduce<unknown>(
+					(current, segment) =>
+						current && typeof current === "object" ? (current as Record<string, unknown>)[segment] : undefined,
+					root,
+				);
+			if (target === undefined) missing.push(record.$ref);
+		}
+		for (const value of Object.values(record)) visit(value);
+	};
+	visit(root);
+	return missing;
+}
+
 describe("trigger schemas", () => {
+	it("resolves every $ref from its own document root, as standard validators require", () => {
+		expect(unresolvedRefs(conditionSchema)).toEqual([]);
+		expect(unresolvedRefs(triggerSchema)).toEqual([]);
+	});
+
 	it("validates recursive conditions through the $ref definition", () => {
 		expect(Check(conditionSchema, nested)).toBe(true);
 		expect(Check(triggerSchema, definition(nested))).toBe(true);

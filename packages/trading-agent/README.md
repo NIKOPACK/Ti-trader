@@ -118,7 +118,7 @@ node packages/trading-agent/dist/bundle/cli.js --mode live --exchange binance
 
 实盘 API key：`/exchange-login okx` 交互录入，或编辑 `~/.ti-trader/agent/keys.json`（权限 600）。API key 只应授予必要的交易权限，不要授予提现权限；不要将 key、token 或账户敏感信息提交到仓库或贴入 issue。
 
-自主 Paper 不是默认产品。在 Ti TUI 里运行 `/autonomous` 会打开初始化引导：确认模型、目标、硬性风控限额和无人值守下单审批后写入 `risk.account`、`orderApproval: "unattended"` 和 `autonomous.json` 并启动守护进程。自主 live 启动会被拒绝。步骤见 [autonomous-trading.md](../../docs/autonomous-trading.md)。
+自主 Paper 不是默认产品。在 Ti TUI 里运行 `/autonomous` 会打开初始化引导：确认模型、目标、硬性风控限额和无人值守下单审批后写入 `risk.account`、`orderApproval: "unattended"` 和 `autonomous.json` 并启动守护进程。自主 live 启动会被拒绝。`ti --autonomous start` 由守护进程托管：运行时崩溃后按退避自动重启，日志按 10 MiB 轮转；风控轮询恢复正常两分钟后自动恢复因轮询失败而暂停的模型决策（手动暂停不会自动恢复）；每个 UTC 日默认最多 200 次模型调用，可另设费用上限；`ti --autonomous service` 输出开机自启用的 systemd/launchd 配置。步骤见 [autonomous-trading.md](../../docs/autonomous-trading.md)。
 
 ## 保存计划，明天继续
 

@@ -95,6 +95,9 @@ export async function main(argv: string[]): Promise<void> {
 	process.env[ENV_AGENT_DIR] = AGENT_DIR;
 	if (parsed.autonomous) {
 		await autonomousCommand(parsed.autonomous);
+		// A finished runtime or supervisor must exit even if a library left a handle open; supervisors and
+		// service managers read the exit code to tell a stop (0) from a crash.
+		if (parsed.autonomous === "run" || parsed.autonomous === "supervise") process.exit(0);
 		return;
 	}
 

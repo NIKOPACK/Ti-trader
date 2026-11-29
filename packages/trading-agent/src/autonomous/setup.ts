@@ -4,7 +4,12 @@ import { getTrading, type ReadonlyTradingConfig } from "../context.ts";
 import { t } from "../i18n.ts";
 import type { TradingConfig } from "../state.ts";
 import { formatTradingVenue } from "../venue.ts";
-import { type AutonomousConfig, tryLoadAutonomousConfig, writeAutonomousConfig } from "./config.ts";
+import {
+	AUTONOMOUS_LIMIT_DEFAULTS,
+	type AutonomousConfig,
+	tryLoadAutonomousConfig,
+	writeAutonomousConfig,
+} from "./config.ts";
 import { hasAutonomousManifest } from "./daemon.ts";
 import { AutonomousSetupPanel } from "./setup-panel.ts";
 
@@ -126,6 +131,9 @@ export function buildAutonomousConfig(
 		retryMaxMs: existing?.retryMaxMs ?? AUTONOMOUS_TIMING_DEFAULTS.retryMaxMs,
 		protectionAttempts: existing?.protectionAttempts ?? AUTONOMOUS_TIMING_DEFAULTS.protectionAttempts,
 		services: existing?.services ?? AUTONOMOUS_DEFAULT_SERVICES,
+		resumeAfterHealthyMs: existing?.resumeAfterHealthyMs ?? AUTONOMOUS_LIMIT_DEFAULTS.resumeAfterHealthyMs,
+		maxModelRunsPerDay: existing?.maxModelRunsPerDay ?? AUTONOMOUS_LIMIT_DEFAULTS.maxModelRunsPerDay,
+		...(existing?.maxDailyModelCost === undefined ? {} : { maxDailyModelCost: existing.maxDailyModelCost }),
 	};
 }
 

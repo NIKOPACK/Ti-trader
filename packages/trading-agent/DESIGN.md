@@ -51,7 +51,7 @@ Ti 是一个 **AI 驱动的加密货币现货与 Binance USDⓈ-M 合约交易 a
 | 安全 | paper 默认 `unattended`、live 默认 `confirm`（key/切换确认/逐单确认；live 切到 `unattended` 需确认）、无头保护；密钥文件读取时收紧 600 | ✅ |
 | 模型层 | 继承 pi：OpenAI/Anthropic/Google 等多 provider、`/login`、`/model` | ✅（上游） |
 | 会话层 | 继承 pi：会话持久化、`/new` `/resume` `/fork` `/compact` 等 | ✅（上游） |
-| 自动化 | `--print` 无头一次性；显式启用的 Paper 自主运行时（`ti --autonomous` / `/autonomous`） | ✅ Paper；live 启动 fail-closed |
+| 自动化 | `--print` 无头一次性；显式启用的 Paper 自主运行时（`ti --autonomous` / `/autonomous`）：守护进程崩溃重启、日志轮转、轮询恢复后自动续跑、每日模型调用/费用上限、`signal:` 策略唤醒 | ✅ Paper；live 启动 fail-closed |
 | 事件驱动 | 实验性持久化触发器 `/monitor trigger`（通知/paper 唤醒；live 只通知）；WebSocket 行情推送尚未实现 | 部分 |
 | 定时任务 | 通用 cron 未实现；Paper 自主运行时按 poll/wake 调度，不是 crontab 包装 `--print` | Paper ✅ / cron ❌ |
 | 合约/杠杆 | Paper 与 Binance USDⓈ-M live：杠杆、保证金模式、持仓方向、reduceOnly；Binance live 支持资金费率查询，Paper 不模拟资金费率扣款或历史 | ✅ v1 |
@@ -307,7 +307,7 @@ packages/trading-engine/src/
 
 ```
 ti [options] [message...]
-  --autonomous <action> 显式无头 Paper 运行时：start|run|status|pause|resume|stop
+  --autonomous <action> 显式无头 Paper 运行时：start|run|service|status|pause|resume|stop
                         不可与 --print / --mode / --exchange / --extension / 消息混用
   --mode <paper|live>   交易模式（覆盖配置文件，仅本次会话）
   --exchange <id>       ccxt 交易所 id
@@ -484,7 +484,7 @@ Paper 限价单按限价成交。触发单在价格连续穿越时按触发价�
 
 ## 13.12 自主 Paper 运行时
 
-显式启用的无头 Paper 循环：模型自行选择研究、标的、交易、仓位管理和下一次唤醒；等待和持币是合法决定。配置 `autonomous.json` + `risk.account` + `orderApproval: "unattended"` 后，用 `ti --autonomous start|run|status|pause|resume|stop` 或 TUI `/autonomous` 控制。退出 TUI 不会停 daemon；`stop` 不撤单、不平仓。
+显式启用的无头 Paper 循环：模型自行选择研究、标的、交易、仓位管理和下一次唤醒；等待和持币是合法决定。配置 `autonomous.json` + `risk.account` + `orderApproval: "unattended"` 后，用 `ti --autonomous start|run|service|status|pause|resume|stop` 或 TUI `/autonomous` 控制。退出 TUI 不会停 daemon；`stop` 不撤单、不平仓。`start` 的守护进程在运行时崩溃后按退避重启（`stop` 不重启），`service` 输出开机自启配置。
 
 **自主 live 启动当前拒绝。** 现有 live 适配器不能提供账户硬风控所需的完整外部资金流、手续费和资金费率证据。`mode: "live"` 不能绕过该检查，也不会回退到 Paper。这不是盈利或生产就绪声明。操作步骤见 [autonomous-trading.md](../../docs/autonomous-trading.md)。
 

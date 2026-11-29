@@ -1,5 +1,5 @@
 import { isFuturesSymbol, timeframeDurationMs } from "@nikopack/ti-trading-engine";
-import { getTrading } from "./context.ts";
+import { getTrading, type TradingRuntime } from "./context.ts";
 
 /** Must match `MARKET_LAB_CANDLE_PROVIDER_KEY` in extensions/market-lab/index.ts. */
 const MARKET_LAB_CANDLE_PROVIDER_KEY = Symbol.for("ti.marketLab.candleProvider");
@@ -39,8 +39,18 @@ type SessionCandle = {
  */
 export function installMarketLabSessionBridge(): void {
 	const holders = globalThis as Record<PropertyKey, unknown>;
-	holders[MARKET_LAB_CANDLE_PROVIDER_KEY] = fetchSessionCandles;
+	holders[MARKET_LAB_CANDLE_PROVIDER_KEY] = createSessionCandleProvider(getTrading);
 	holders[MARKET_LAB_MARKET_VIEW_KEY] = marketViewSource;
+}
+
+/** Candles only, for a process without a TUI session (the autonomous daemon). Returns the uninstaller. */
+export function installMarketLabCandles(current: () => TradingRuntime): () => void {
+	const holders = globalThis as Record<PropertyKey, unknown>;
+	const provider = createSessionCandleProvider(current);
+	holders[MARKET_LAB_CANDLE_PROVIDER_KEY] = provider;
+	return () => {
+		if (holders[MARKET_LAB_CANDLE_PROVIDER_KEY] === provider) delete holders[MARKET_LAB_CANDLE_PROVIDER_KEY];
+	};
 }
 
 export function uninstallMarketLabSessionBridge(): void {
@@ -49,12 +59,21 @@ export function uninstallMarketLabSessionBridge(): void {
 	delete holders[MARKET_LAB_MARKET_VIEW_KEY];
 }
 
-async function fetchSessionCandles(params: {
-	symbol: string;
-	timeframe: string;
-	limit: number;
-	signal?: AbortSignal;
-}): Promise<{
+/** Closed klines of the runtime `current()` returns; a runtime switch during the read is an error. */
+function createSessionCandleProvider(current: () => TradingRuntime) {
+	return (params: { symbol: string; timeframe: string; limit: number; signal?: AbortSignal }) =>
+		fetchSessionCandles(params, current);
+}
+
+async function fetchSessionCandles(
+	params: {
+		symbol: string;
+		timeframe: string;
+		limit: number;
+		signal?: AbortSignal;
+	},
+	currentRuntime: () => TradingRuntime,
+): Promise<{
 	candles: SessionCandle[];
 	source: { venue: string; market: "spot" | "swap"; kind: "session-klines"; mode: "paper" | "live" };
 }> {
@@ -64,14 +83,14 @@ async function fetchSessionCandles(params: {
 		throw new Error(`Unsupported candle timeframe: ${params.timeframe}`);
 	if (!Number.isInteger(params.limit) || params.limit < 1 || params.limit > 200)
 		throw new Error("Candle limit must be an integer between 1 and 200");
-	const trading = getTrading();
+	const trading = currentRuntime();
 	const marketData = trading.marketData;
 	const engine = trading.tradingEngine;
 	const mode = trading.mode;
 	const quoteCurrency = trading.config.quoteCurrency;
 	const klines = await marketData.getKlines(params.symbol, params.timeframe, params.limit + 1);
 	params.signal?.throwIfAborted();
-	const current = getTrading();
+	const current = currentRuntime();
 	if (
 		current !== trading ||
 		current.marketData !== marketData ||

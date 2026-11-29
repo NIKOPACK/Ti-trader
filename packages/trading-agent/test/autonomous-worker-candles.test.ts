@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { fetchWorkerSessionCandles } from "../src/autonomous/worker.ts";
+import { fetchWorkerSessionCandles } from "../src/autonomous/worker-session.ts";
 
 const HOUR_MS = 3_600_000;
 const config = { exchange: "okx", quoteCurrency: "USDT", mode: "paper" as const };

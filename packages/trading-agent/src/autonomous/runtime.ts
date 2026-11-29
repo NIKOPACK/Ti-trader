@@ -3,15 +3,22 @@ import { AccountMaintenanceError, type AccountSnapshot, type RiskSupervisionRepo
 import type { FactValue } from "@nikopack/ti-triggers";
 import { failureCode } from "../failure-code.ts";
 import { ensureMonitoringScope, findMonitoringScope } from "../monitoring-state.ts";
+import { SIGNAL_FACT_PREFIX } from "../signal-facts.ts";
 import {
 	collectTriggerFactKeys,
 	parsePositionPnlFactKey,
 	prepareTriggerFacts,
 	transitionObservedTrigger,
 } from "../trigger-facts.ts";
-import type { AutonomousConfig } from "./config.ts";
+import { AUTONOMOUS_LIMIT_DEFAULTS, type AutonomousConfig } from "./config.ts";
 import type { AutonomousDecision } from "./schema.ts";
-import { type AutonomousStore, enqueueAutonomousEvent, noteObservationEvent } from "./state.ts";
+import {
+	type AutonomousStore,
+	enqueueAutonomousEvent,
+	exhaustedModelBudget,
+	noteObservationEvent,
+	utcDay,
+} from "./state.ts";
 
 export { failureCode };
 
@@ -27,6 +34,8 @@ export interface AutonomousRuntimeDependencies {
 	ticker(symbol: string): Promise<{ last?: number; timestamp: number }>;
 	block(reason: string): void;
 	recover(): Promise<void>;
+	/** Market-lab strategy signal for a `signal:` fact key: 1 long, -1 short, 0 neither; undefined when undecided. */
+	signal?(key: string): Promise<number | undefined>;
 	now?: () => number;
 }
 
@@ -55,6 +64,10 @@ export class AutonomousRuntime {
 	private pollTask: Promise<RiskSupervisionReport> | undefined;
 	private pollFailures = 0;
 	private nextPollAt = 0;
+	/** Start of the current run of successful supervision polls. */
+	private healthySince: number | undefined;
+	/** UTC day whose exhausted model budget was already recorded. */
+	private budgetNotedDay: string | undefined;
 	constructor(deps: AutonomousRuntimeDependencies) {
 		this.deps = deps;
 		this.now = deps.now ?? Date.now;
@@ -102,7 +115,9 @@ export class AutonomousRuntime {
 				const report = await withDeadline(this.pollTask, config.serviceTimeoutMs, "risk-supervision");
 				this.observe(report);
 				this.pollFailures = 0;
+				this.healthySince ??= this.now();
 				this.nextPollAt = this.now() + config.pollIntervalMs;
+				this.resumeAfterRecovery();
 				try {
 					await this.evaluateWakes(report.snapshot);
 				} catch (error) {
@@ -119,17 +134,27 @@ export class AutonomousRuntime {
 					return;
 				}
 				state.recordFailure("risk-supervision", failureCode(error));
+				this.healthySince = undefined;
 				this.pollFailures++;
 				this.nextPollAt =
 					this.now() + Math.min(config.retryMaxMs, config.retryBaseMs * 2 ** Math.min(this.pollFailures - 1, 30));
 				if (this.pollFailures >= config.maxAttempts) {
+					// An operator pause stays an operator pause; only a running model is paused by supervision.
 					state.mutate((state) => {
+						if (state.control !== "running") return;
 						state.control = "paused";
+						state.pausedBy = "supervision";
+						state.failures.push({
+							at: this.now(),
+							source: "autonomous",
+							reason: "paused-by-supervision-failures",
+						});
+						state.failures = state.failures.slice(-100);
 					});
 				}
 			}
 		}
-		if (state.read().control === "running" && !this.modelTask) {
+		if (state.read().control === "running" && !this.modelTask && !this.modelBudgetExhausted()) {
 			const decision = state.beginDecision();
 			if (decision) {
 				const abort = new AbortController();
@@ -151,6 +176,53 @@ export class AutonomousRuntime {
 					});
 			}
 		}
+	}
+	/**
+	 * Supervision failures pause the model because account facts are unknown. Once polls have succeeded for the
+	 * configured window, those facts are current again, so the model resumes; an operator pause never does.
+	 */
+	private resumeAfterRecovery(): void {
+		const { state, config } = this.deps;
+		const wait = config.resumeAfterHealthyMs ?? AUTONOMOUS_LIMIT_DEFAULTS.resumeAfterHealthyMs;
+		if (wait === 0 || this.healthySince === undefined || this.now() - this.healthySince < wait) return;
+		const current = state.read();
+		if (current.control !== "paused" || current.pausedBy !== "supervision") return;
+		state.mutate((state) => {
+			if (state.control !== "paused" || state.pausedBy !== "supervision") return;
+			state.control = "running";
+			delete state.pausedBy;
+			state.failures.push({ at: this.now(), source: "autonomous", reason: "resumed-after-supervision-recovery" });
+			state.failures = state.failures.slice(-100);
+			enqueueAutonomousEvent(state, {
+				id: `supervision-recovered-${state.sequence}-${this.now()}`,
+				kind: "start",
+				at: this.now(),
+				message:
+					"Risk supervision recovered after repeated failures and model decisions resumed automatically. Re-check authoritative balances, positions, open orders and protection before acting.",
+			});
+		});
+	}
+	/** True while today's model run or cost limit is used up; recorded once per UTC day. */
+	private modelBudgetExhausted(): boolean {
+		const { state, config } = this.deps;
+		const exhausted = exhaustedModelBudget(
+			state.read(),
+			{
+				maxModelRunsPerDay: config.maxModelRunsPerDay ?? AUTONOMOUS_LIMIT_DEFAULTS.maxModelRunsPerDay,
+				maxDailyModelCost: config.maxDailyModelCost,
+			},
+			this.now(),
+		);
+		if (!exhausted) return false;
+		const day = utcDay(this.now());
+		if (this.budgetNotedDay !== day) {
+			this.budgetNotedDay = day;
+			state.recordFailure(
+				"model-budget",
+				exhausted === "runs" ? "daily-run-limit-reached" : "daily-cost-limit-reached",
+			);
+		}
+		return true;
 	}
 	private observe(report: RiskSupervisionReport): void {
 		const state = this.deps.state;
@@ -246,6 +318,10 @@ export class AutonomousRuntime {
 					const position = positions?.[0];
 					if (position?.unrealizedPnlPct !== undefined && snapshot)
 						facts[key] = { value: position.unrealizedPnlPct, observedAt: snapshot.observedAt };
+				} else if (key.startsWith(SIGNAL_FACT_PREFIX) && this.deps.signal) {
+					// A closed-candle signal is current until the next candle closes; market-lab caches it.
+					const value = await withDeadline(this.deps.signal(key), config.serviceTimeoutMs, "wake-signal");
+					if (value !== undefined && Number.isFinite(value)) facts[key] = { value, observedAt: this.now() };
 				} else throw new Error(`Unsupported wake fact: ${key}`);
 			} catch (error) {
 				state.recordFailure(`wake:${key}`, failureCode(error));

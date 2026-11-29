@@ -1,11 +1,16 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { RiskSupervisionReport } from "@nikopack/ti-trading-engine";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { parseTradingArgs } from "../args.ts";
 import { type AutonomousConfig, validateAutonomousConfig } from "../autonomous/config.ts";
-import { modelWorkerEnvironment, WORKER_FORCE_KILL_MS } from "../autonomous/model-process.ts";
+import { loadMarketLabSignals } from "../autonomous/daemon.ts";
+import {
+	modelsJsonEnvironmentNames,
+	modelWorkerEnvironment,
+	WORKER_FORCE_KILL_MS,
+} from "../autonomous/model-process.ts";
 import { type AutonomousModel, AutonomousRuntime } from "../autonomous/runtime.ts";
 import { AutonomousStore, enqueueAutonomousEvent } from "../autonomous/state.ts";
 import {
@@ -43,7 +48,11 @@ const scope: MonitoringScope = {
 const initialTime = Date.parse("2026-09-14T00:00:00Z");
 afterEach(() => vi.useRealTimers());
 
-function fixture(model?: AutonomousModel) {
+function fixture(
+	model?: AutonomousModel,
+	overrides: Partial<AutonomousConfig> = {},
+	signal?: (key: string) => Promise<number | undefined>,
+) {
 	let time = initialTime;
 	const state = new AutonomousStore(createMemoryMonitoringStore(), scope, () => time);
 	state.mutate((state) => {
@@ -56,7 +65,7 @@ function fixture(model?: AutonomousModel) {
 	const recover = vi.fn(async () => {});
 	const runtime = new AutonomousRuntime({
 		state,
-		config,
+		config: { ...config, ...overrides },
 		model: model ?? { run, stop },
 		supervise,
 		ticker: async (symbol) => {
@@ -65,6 +74,7 @@ function fixture(model?: AutonomousModel) {
 		},
 		block,
 		recover,
+		...(signal ? { signal } : {}),
 		now: () => time,
 	});
 	return {
@@ -148,14 +158,45 @@ describe("headless autonomous runtime", () => {
 		expect(() => validateAutonomousConfig({ ...config, enabled: false })).toThrow("enabled");
 		expect(() => validateAutonomousConfig({ ...config, modelTimeoutMs: 3_000_000_000 })).toThrow("timer range");
 		expect(WORKER_FORCE_KILL_MS).toBeGreaterThan(2000);
+		const environment = {
+			BINANCE_API_KEY: "fixture-secret",
+			BINANCE_SECRET: "fixture-secret",
+			OKX_API_KEY: "fixture-secret",
+			OPENAI_API_KEY: "fixture-model-token",
+			DEEPSEEK_API_KEY: "fixture-deepseek-token",
+			AWS_ACCESS_KEY_ID: "fixture-aws-id",
+			AWS_SECRET_ACCESS_KEY: "fixture-aws-secret",
+			HTTPS_PROXY: "http://127.0.0.1:7890",
+			NODE_EXTRA_CA_CERTS: "/etc/ssl/proxy.pem",
+			PATH: "/bin",
+		};
+		const network = { HTTPS_PROXY: "http://127.0.0.1:7890", NODE_EXTRA_CA_CERTS: "/etc/ssl/proxy.pem" };
+		expect(modelWorkerEnvironment("openai", environment)).toEqual({
+			...network,
+			OPENAI_API_KEY: "fixture-model-token",
+			PATH: "/bin",
+		});
+		// The configured provider's own key variables follow pi-ai's provider map.
+		expect(modelWorkerEnvironment("deepseek", environment)).toEqual({
+			...network,
+			DEEPSEEK_API_KEY: "fixture-deepseek-token",
+			OPENAI_API_KEY: "fixture-model-token",
+			PATH: "/bin",
+		});
+		// A custom models.json provider gets exactly the variables its key and headers interpolate.
 		expect(
-			modelWorkerEnvironment({
-				BINANCE_API_KEY: "fixture-secret",
-				BINANCE_SECRET: "fixture-secret",
-				OPENAI_API_KEY: "fixture-model-token",
-				PATH: "/bin",
-			}),
-		).toEqual({ OPENAI_API_KEY: "fixture-model-token", PATH: "/bin" });
+			modelWorkerEnvironment("selfhosted", { ...environment, SELFHOSTED_KEY: "fixture-key", OTHER: "x" }, [
+				"SELFHOSTED_KEY",
+			]),
+		).toEqual({ ...network, SELFHOSTED_KEY: "fixture-key", OPENAI_API_KEY: "fixture-model-token", PATH: "/bin" });
+		// Ambient cloud credentials are forwarded only for the provider that reads them.
+		expect(modelWorkerEnvironment("amazon-bedrock", environment)).toEqual({
+			...network,
+			AWS_ACCESS_KEY_ID: "fixture-aws-id",
+			AWS_SECRET_ACCESS_KEY: "fixture-aws-secret",
+			OPENAI_API_KEY: "fixture-model-token",
+			PATH: "/bin",
+		});
 	});
 	it("runs without UI, deduplicates events and stays idle without model work", async () => {
 		const f = fixture();
@@ -466,5 +507,201 @@ describe("headless autonomous runtime", () => {
 		} finally {
 			rmSync(directory, { recursive: true, force: true });
 		}
+	});
+});
+
+describe("long-running autonomous controls", () => {
+	const failing = (f: ReturnType<typeof fixture>) =>
+		f.supervise.mockImplementation(async () => {
+			throw new Error("network disconnected");
+		});
+	const healthy = (f: ReturnType<typeof fixture>) =>
+		f.supervise.mockImplementation(async () => ({ at: initialTime, reasons: [], actions: [] }));
+	/** Poll once per interval until `ms` have passed. */
+	async function pollFor(f: ReturnType<typeof fixture>, ms: number): Promise<void> {
+		for (let elapsed = 0; elapsed < ms; elapsed += 100) {
+			f.advance(100);
+			await f.runtime.tick();
+			await flush();
+		}
+	}
+
+	it("resumes a supervision pause once polls stay healthy, then wakes the model to re-check facts", async () => {
+		const f = fixture(undefined, { resumeAfterHealthyMs: 1000 });
+		await f.runtime.initialize();
+		failing(f);
+		await f.runtime.tick();
+		await pollFor(f, 100);
+		expect(f.state.read()).toMatchObject({ control: "paused", pausedBy: "supervision" });
+		expect(f.state.read().failures.at(-1)).toMatchObject({ reason: "paused-by-supervision-failures" });
+
+		healthy(f);
+		// The next poll is due 200 ms after the second failure; the healthy window starts there.
+		await pollFor(f, 900);
+		expect(f.state.read().control).toBe("paused");
+		await pollFor(f, 400);
+		const resumed = f.state.read();
+		expect(resumed.control).toBe("running");
+		expect(resumed.pausedBy).toBeUndefined();
+		expect(resumed.failures.map((failure) => failure.reason)).toContain("resumed-after-supervision-recovery");
+		expect(f.run).toHaveBeenCalledTimes(1);
+		expect(resumed.summaries.at(-1)?.text).toBe("Wait; no trade.");
+		await f.runtime.stop();
+	});
+
+	it("never resumes an operator pause and keeps supervision pauses when auto-resume is off", async () => {
+		const operator = fixture(undefined, { resumeAfterHealthyMs: 1000 });
+		await operator.runtime.initialize();
+		operator.state.mutate((state) => {
+			state.control = "paused";
+			state.pausedBy = "operator";
+		});
+		failing(operator);
+		await pollFor(operator, 300);
+		healthy(operator);
+		await pollFor(operator, 2000);
+		expect(operator.state.read()).toMatchObject({ control: "paused", pausedBy: "operator" });
+		await operator.runtime.stop();
+
+		const disabled = fixture(undefined, { resumeAfterHealthyMs: 0 });
+		await disabled.runtime.initialize();
+		failing(disabled);
+		await disabled.runtime.tick();
+		await pollFor(disabled, 100);
+		healthy(disabled);
+		await pollFor(disabled, 5000);
+		expect(disabled.state.read()).toMatchObject({ control: "paused", pausedBy: "supervision" });
+		await disabled.runtime.stop();
+	});
+
+	it("stops starting model runs at the daily limit and continues on the next UTC day", async () => {
+		const f = fixture(undefined, { maxModelRunsPerDay: 2 });
+		await f.runtime.initialize();
+		for (const id of ["one", "two", "three"])
+			f.state.enqueue({ id, kind: "timer", at: initialTime, message: `wake ${id}` });
+		await pollFor(f, 600);
+		expect(f.run).toHaveBeenCalledTimes(2);
+		expect(f.state.read().usage).toMatchObject({ day: "2026-09-14", runs: 2 });
+		const noted = f.state.read().failures.filter((failure) => failure.reason === "daily-run-limit-reached");
+		expect(noted).toHaveLength(1);
+		expect(f.state.read().events.map((event) => event.id)).toEqual(["three"]);
+
+		f.advance(24 * 3_600_000);
+		await f.runtime.tick();
+		await flush();
+		expect(f.run).toHaveBeenCalledTimes(3);
+		expect(f.state.read().usage).toMatchObject({ day: "2026-09-15", runs: 1 });
+		await f.runtime.stop();
+	});
+
+	it("stops starting model runs once the daily model cost limit is spent", async () => {
+		const f = fixture(undefined, { maxDailyModelCost: 1 });
+		await f.runtime.initialize();
+		f.state.recordModelUsage({ tokens: 1000, cost: 0.6 });
+		f.state.recordModelUsage({ tokens: 1000, cost: 0.5 });
+		expect(f.state.read().usage).toMatchObject({ runs: 0, tokens: 2000, cost: 1.1 });
+		f.state.enqueue({ id: "costly", kind: "timer", at: initialTime, message: "wake" });
+		await pollFor(f, 300);
+		expect(f.run).not.toHaveBeenCalled();
+		expect(f.state.read().failures.map((failure) => failure.reason)).toContain("daily-cost-limit-reached");
+		await f.runtime.stop();
+	});
+
+	it("names the variables a custom models.json provider interpolates", () => {
+		const directory = mkdtempSync(join(tmpdir(), "ti-models-json-"));
+		try {
+			const path = join(directory, "models.json");
+			writeFileSync(
+				path,
+				JSON.stringify({
+					providers: {
+						selfhosted: {
+							baseUrl: "http://127.0.0.1:8080/v1",
+							api: "openai-completions",
+							apiKey: "$SELFHOSTED_KEY",
+							// biome-ignore lint/suspicious/noTemplateCurlyInString: models.json interpolation syntax under test
+							headers: { "x-team": "${TEAM_TOKEN}", "x-literal": "$$NOT_A_VAR" },
+							models: [{ id: "local" }],
+						},
+					},
+				}),
+			);
+			expect(modelsJsonEnvironmentNames(path, "selfhosted").sort()).toEqual(["SELFHOSTED_KEY", "TEAM_TOKEN"]);
+			expect(modelsJsonEnvironmentNames(path, "other")).toEqual([]);
+			expect(modelsJsonEnvironmentNames(join(directory, "missing.json"), "selfhosted")).toEqual([]);
+		} finally {
+			rmSync(directory, { recursive: true, force: true });
+		}
+	});
+
+	it("validates the optional long-running limits", () => {
+		expect(() => validateAutonomousConfig({ ...config, resumeAfterHealthyMs: -1 })).toThrow("resumeAfterHealthyMs");
+		expect(() => validateAutonomousConfig({ ...config, maxModelRunsPerDay: 0 })).toThrow("maxModelRunsPerDay");
+		expect(() => validateAutonomousConfig({ ...config, maxDailyModelCost: Number.NaN })).toThrow("maxDailyModelCost");
+		expect(() =>
+			validateAutonomousConfig({
+				...config,
+				resumeAfterHealthyMs: 0,
+				maxModelRunsPerDay: 50,
+				maxDailyModelCost: 2.5,
+			}),
+		).not.toThrow();
+	});
+});
+
+describe("strategy signal wakes", () => {
+	const signalWake = (key = "signal:trend:BTC/USDT:1h") => ({
+		id: key.includes(":nope:") ? "bad" : "trend",
+		name: "trend",
+		when: { kind: "compare" as const, fact: { key }, operator: "eq" as const, value: 1 },
+		// biome-ignore lint/suspicious/noThenProperty: public trigger action field
+		then: { kind: "wake_agent" as const, message: "trend turned long" },
+	});
+
+	it("schedules signal wakes only with market-lab and validates their keys", () => {
+		const f = fixture();
+		expect(() => f.state.schedule(signalWake())).toThrow("need the market-lab service");
+		const validate = vi.fn((key: string) => {
+			if (key.includes(":nope:")) throw new Error("Unknown strategy: nope");
+		});
+		expect(f.state.schedule(signalWake(), validate)).toBe("autonomous-trend");
+		expect(validate).toHaveBeenCalledWith("signal:trend:BTC/USDT:1h");
+		expect(() => f.state.schedule(signalWake("signal:nope:BTC/USDT:1h"), validate)).toThrow("Unknown strategy");
+	});
+
+	it("wakes the model once when a strategy signal turns long", async () => {
+		let value = 0;
+		const signal = vi.fn(async () => value);
+		const f = fixture(undefined, {}, signal);
+		await f.runtime.initialize();
+		f.state.schedule(signalWake(), () => {});
+		await f.runtime.tick();
+		await flush();
+		expect(signal).toHaveBeenCalledWith("signal:trend:BTC/USDT:1h");
+		expect(f.run).not.toHaveBeenCalled();
+		value = 1;
+		f.advance(100);
+		await f.runtime.tick();
+		await flush();
+		expect(f.run).toHaveBeenCalledTimes(1);
+		const decision = (f.run.mock.calls[0] as unknown[] | undefined)?.[0] as {
+			event: { kind: string; message: string };
+		};
+		expect(decision.event).toMatchObject({ kind: "condition", message: "trend turned long" });
+		f.advance(100);
+		await f.runtime.tick();
+		await flush();
+		expect(f.run).toHaveBeenCalledTimes(1);
+		await f.runtime.stop();
+	});
+
+	it("loads only the bundled market-lab in the daemon and gets a working signal provider", async () => {
+		delete (globalThis as Record<PropertyKey, unknown>)[Symbol.for("ti.marketLab.signalProvider")];
+		const provider = await loadMarketLabSignals();
+		expect(provider).toBeDefined();
+		expect(() => provider?.validate({ strategy: "ema-cross", symbol: "BTC/USDT", timeframe: "1h" })).not.toThrow();
+		expect(() => provider?.validate({ strategy: "nope", symbol: "BTC/USDT", timeframe: "1h" })).toThrow(
+			"Unknown strategy: nope",
+		);
 	});
 });

@@ -1,7 +1,7 @@
 import type { ExtensionAPI, ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
 import { accountRiskKey, type ExecutionScope } from "@nikopack/ti-trading-engine";
 import { getTrading } from "../context.ts";
-import { type MenuKey, t } from "../i18n.ts";
+import { type MenuKey, t, translate } from "../i18n.ts";
 import type { TradingLanguage } from "../state.ts";
 import { renderTradingTable, type TableData, type TableLine } from "../table.ts";
 import { errorMessage } from "../tools/format.ts";
@@ -12,6 +12,7 @@ import {
 	autonomousCommand,
 } from "./daemon.ts";
 import { type AutonomousSetupState, autonomousSetupState, runAutonomousSetup } from "./setup.ts";
+import { utcDay } from "./state.ts";
 
 const actions = ["start", "status", "pause", "resume", "stop"] as const;
 type ControlAction = (typeof actions)[number];
@@ -108,7 +109,13 @@ export function createAutonomousCommandExtension(dependencies?: AutonomousComman
 							`${status.mode} | ${status.exchange} | ${status.marketType}`,
 							{
 								fields: [
-									{ label: t(language, "colStatus"), value: status.control },
+									{
+										label: t(language, "colStatus"),
+										value:
+											status.pausedBy === undefined
+												? status.control
+												: `${status.control} (${t(language, status.pausedBy === "supervision" ? "autonomousPausedBySupervision" : "autonomousPausedByOperator")})`,
+									},
 									{
 										label: t(language, "autonomousProcess"),
 										value: t(language, status.processAlive ? "yes" : "no"),
@@ -123,6 +130,23 @@ export function createAutonomousCommandExtension(dependencies?: AutonomousComman
 								],
 							},
 							`${t(language, "autonomousHeartbeat")}: ${status.heartbeat === undefined ? t(language, "healthNone") : new Date(status.heartbeat).toISOString()}`,
+							...(status.supervisor
+								? [
+										translate(language, "autonomousSupervisor", {
+											alive: t(language, status.supervisor.alive ? "yes" : "no"),
+											restarts: status.supervisor.restarts,
+										}),
+									]
+								: []),
+							...(status.usage && status.usage.day === utcDay(Date.now())
+								? [
+										translate(language, "autonomousModelUsage", {
+											runs: status.usage.runs,
+											tokens: status.usage.tokens,
+											cost: status.usage.cost.toFixed(4),
+										}),
+									]
+								: []),
 							`${t(language, "autonomousBlocks")}: ${[...new Set(blocks)].join(", ") || t(language, "healthNone")}`,
 							...activeWakes
 								.slice(0, 5)

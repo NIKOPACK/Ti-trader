@@ -8,6 +8,7 @@ import {
 	type MonitoringStore,
 	monitoringScopeKey,
 } from "../monitoring-state.ts";
+import { SIGNAL_FACT_PREFIX } from "../signal-facts.ts";
 import { parsePositionPnlFactKey } from "../trigger-facts.ts";
 import {
 	type AutonomousDecision,
@@ -32,6 +33,30 @@ export function newAutonomousState(): AutonomousState {
 }
 
 export type EnqueueOutcome = "queued" | "duplicate" | "dropped";
+
+/** The UTC date (YYYY-MM-DD) that daily model limits count against. */
+export function utcDay(time: number): string {
+	return new Date(time).toISOString().slice(0, 10);
+}
+
+/** Today's usage record, restarted when the UTC day changes. */
+function todayUsage(state: AutonomousState, now: number): NonNullable<AutonomousState["usage"]> {
+	const day = utcDay(now);
+	if (state.usage?.day !== day) state.usage = { day, runs: 0, tokens: 0, cost: 0 };
+	return state.usage;
+}
+
+/** The daily model limit that blocks a new model run, if any. */
+export function exhaustedModelBudget(
+	state: AutonomousState,
+	limits: { maxModelRunsPerDay: number; maxDailyModelCost?: number },
+	now: number,
+): "runs" | "cost" | undefined {
+	if (state.usage?.day !== utcDay(now)) return undefined;
+	if (state.usage.runs >= limits.maxModelRunsPerDay) return "runs";
+	if (limits.maxDailyModelCost !== undefined && state.usage.cost >= limits.maxDailyModelCost) return "cost";
+	return undefined;
+}
 
 export function enqueueAutonomousEvent(state: AutonomousState, event: AutonomousEvent): EnqueueOutcome {
 	if (Object.hasOwn(state.receipts, event.id)) return "duplicate";
@@ -104,6 +129,13 @@ export class AutonomousStore {
 	enqueue(event: AutonomousEvent): void {
 		this.mutate((state) => enqueueAutonomousEvent(state, event));
 	}
+	recordModelUsage(usage: { tokens: number; cost: number }): void {
+		this.mutate((state) => {
+			const today = todayUsage(state, this.now());
+			today.tokens += usage.tokens;
+			today.cost += usage.cost;
+		});
+	}
 	recordFailure(source: string, reason: string): void {
 		this.mutate((state) => {
 			// One durable write carries both the liveness heartbeat and the diagnostic.
@@ -112,10 +144,15 @@ export class AutonomousStore {
 			state.failures = state.failures.slice(-100);
 		});
 	}
-	schedule(definition: TriggerDefinition): string {
+	/** `validateSignalFact` is present when market-lab strategy signals are available to this runtime. */
+	schedule(definition: TriggerDefinition, validateSignalFact?: (key: string) => void): string {
 		validateTriggerDefinition(definition);
 		const validateFacts = (condition: Condition): void => {
-			if ("fact" in condition) {
+			if ("fact" in condition && condition.fact.key.startsWith(SIGNAL_FACT_PREFIX)) {
+				if (!validateSignalFact)
+					throw new Error(`Signal wake facts need the market-lab service: ${condition.fact.key}`);
+				validateSignalFact(condition.fact.key);
+			} else if ("fact" in condition) {
 				const key = condition.fact.key;
 				const symbol = key.startsWith("position_pnl_pct:")
 					? parsePositionPnlFactKey(key).symbol
@@ -187,6 +224,7 @@ export class AutonomousStore {
 			}
 			if (state.decision.nextAttemptAt > this.now()) return undefined;
 			state.decision.attempts++;
+			todayUsage(state, this.now()).runs++;
 			return structuredClone(state.decision);
 		});
 	}

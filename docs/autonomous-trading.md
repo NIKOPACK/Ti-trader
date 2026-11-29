@@ -81,11 +81,21 @@ The setup derives the scope (mode, exchange, marketType, quoteCurrency) from the
   "retryBaseMs": 2000,
   "retryMaxMs": 60000,
   "protectionAttempts": 3,
-  "services": ["market-lab"]
+  "services": ["market-lab"],
+  "resumeAfterHealthyMs": 120000,
+  "maxModelRunsPerDay": 200
 }
 ```
 
 All numeric operational settings must be supplied. Millisecond settings and the combined startup timeout must fit Node's 2,147,483,647 ms timer range. `pollIntervalMs` controls observation and wake resolution, not a trading frequency. `modelTimeoutMs` bounds a model decision. `serviceTimeoutMs` bounds supervised operations; a timeout does not prove that an account mutation was rejected. `maxAttempts` and retry bounds control observation-only model retries and supervision backoff. `protectionAttempts` bounds consecutive failed repairs; successful coverage resets that failure count.
+
+Three long-running limits are optional; the setup writes the first two explicitly:
+
+- `resumeAfterHealthyMs` (default 120000): `maxAttempts` consecutive failed risk-supervision polls pause model decisions, because account facts are unknown. Once polls have succeeded continuously for this long, model decisions resume and the model is woken to re-check authoritative facts. `0` keeps such pauses until an operator resumes. An operator `pause` is never resumed automatically, and engine entry blocks and loss trips are unaffected.
+- `maxModelRunsPerDay` (default 200): model runs (each decision attempt, including retries) per UTC day. When it is used up, no new model run starts until the next UTC day; risk supervision continues and events stay queued (bounded and counted as before).
+- `maxDailyModelCost` (no default): model spend per UTC day from the model catalog's prices, normally USD. Models without pricing report zero cost, so keep `maxModelRunsPerDay` as the hard bound.
+
+`status` shows the pause reason, today's runs, tokens and cost, and the supervisor's restart count.
 
 Reviewed service names are `market-lab`, `web-search`, `zhihu-research`, `freqtrade`, `market-research` and `subagent`. Enable only installed/configured services. Their normal service credentials and endpoint requirements still apply. The runtime does not discover arbitrary user extensions. Freqtrade is a research-only sidecar, never an independent live executor.
 
@@ -127,13 +137,13 @@ For source development, replace `ti` with:
 ./node_modules/.bin/tsx --tsconfig tsconfig.json packages/trading-agent/src/cli.ts
 ```
 
-`start` starts a detached process and waits for startup reconciliation and readiness. Closing the launching terminal does not stop it. Diagnostics go to `agent/autonomous.log`; persistent controls and decisions are available through `status`. A second daemon using that directory is rejected.
+`start` launches a detached supervisor and waits for the runtime's startup reconciliation and readiness. Closing the launching terminal does not stop it. The supervisor restarts the runtime after a crash with exponential backoff (5 s doubling to 5 min; a run longer than 10 min resets it). A first start that fails is reported to `start` instead of retried, and an operator `stop` is never restarted. Diagnostics go to `agent/autonomous.log`, which rotates at 10 MiB and keeps three older files (`.1` to `.3`); persistent controls and decisions are available through `status`. A second daemon or supervisor using that directory is rejected.
 
-`ti --autonomous run` runs in the foreground for a service manager. A detached start is not installation of a boot service: operating-system restarts still require your service manager or another explicit start.
+`ti --autonomous run` runs in the foreground for a service manager. To start at boot, `ti --autonomous service` prints a systemd user unit (Linux) or a launchd agent (macOS) that runs `run`, restarts it after failures and keeps `TI_DATA_DIR`; on Windows it prints a logon task for `start`. Ti does not install the service; follow the printed steps. A service manager does not read your shell profile, so keep model credentials in Ti's login or add them to the service environment.
 
 | Operation | Effect |
 | --- | --- |
-| `pause` | Stop model work. Independent risk supervision continues. No implicit blanket cancellation or liquidation. |
+| `pause` | Stop model work. Independent risk supervision continues. No implicit blanket cancellation or liquidation. Never resumed automatically. |
 | `resume` | Operator-only resume of model decisions. Does not clear a loss trip, unknown order or unresolved account-setting change. |
 | `stop` | Request termination of model work and the daemon. Does not cancel orders or close positions. An already-started submission can still complete. |
 | Model cancellation | Cancels a specified order through engine checks. Removing required protection is rejected. |
@@ -194,7 +204,7 @@ The model can inspect capabilities and current facts with `query_trading`; submi
 }
 ```
 
-The returned `autonomous-…` identifier is used by `cancel_wake`. Reusing the logical ID replaces that model-owned wake. Supported condition facts are `price:SYMBOL` and `position_pnl_pct:SYMBOL`; unsupported facts are rejected rather than treated as known. Autonomous wakes are not consumed by the interactive trigger monitor.
+The returned `autonomous-…` identifier is used by `cancel_wake`. Reusing the logical ID replaces that model-owned wake. Supported condition facts are `price:SYMBOL`, `position_pnl_pct:SYMBOL` and, with the `market-lab` service, `signal:<strategy>:<symbol>:<timeframe>`: a built-in preset or saved market-lab strategy on closed candles, `1` long, `-1` short, `0` neither, unknown while the candles cannot decide. The daemon loads only the bundled market-lab (no user extensions) for these signals, validates the strategy, timeframe and symbol when the wake is scheduled, and evaluates them on its own read-only market data. Unsupported facts are rejected rather than treated as known. Autonomous wakes are not consumed by the interactive trigger monitor.
 
 Account tool results identify their source and receipt time. Research results retain provider evidence and add received-time/source/limitation metadata. Transport failures are recorded with bounded diagnostic categories instead of copying raw authenticated responses into model state.
 
@@ -212,9 +222,13 @@ A timed-out account RPC returns its stable intent identity and an unknown outcom
 
 Do not assume `status` is current account truth. It reports local progress and last observations; model account decisions must query the exchange/Paper ledger and execution state. Existing `/recovery` procedures still apply to unresolved order records.
 
-Risk-change events retain source/time, equity, capital-flow and margin observations plus action results in their bounded decision history. These are historical audit evidence, never a second balance ledger. Exact event receipts and intent tombstones are retained independently of bounded summaries; automatic identity-index compaction is not implemented, so operators must monitor data-directory growth.
+Risk-change events retain source/time, equity, capital-flow and margin observations plus action results in their bounded decision history. These are historical audit evidence, never a second balance ledger. Event receipts are compacted once their decision summary leaves the bounded history. Execution intent tombstones are retained independently of bounded summaries; automatic intent-index compaction is not implemented, so operators must monitor data-directory growth.
 
 Current local file locks record owner PID/host. A verified dead local owner can be recovered; age alone cannot evict a suspended writer. Legacy empty locks, locks on another host and interrupted reclaim locks require the operator procedure in the [operations runbook](trading-operations.md). Keep backups of the whole stopped data directory, not individual state files.
+
+## Model worker environment
+
+Each decision runs in a fresh model process with an allowlisted environment; exchange credentials are never passed. It receives the fixed research settings, proxy and CA variables (`HTTP_PROXY`, `HTTPS_PROXY`, `NO_PROXY`, `ALL_PROXY`, lowercase variants, `NODE_EXTRA_CA_CERTS`, `NODE_USE_ENV_PROXY`), the configured provider's API key variables as pi knows them (for example `DEEPSEEK_API_KEY` for `deepseek`), ambient cloud credentials for Amazon Bedrock, Google Vertex and Azure, and the variables a custom `models.json` provider interpolates in its `apiKey` or headers (`$NAME`). Credentials saved through Ti's login are read from the agent directory.
 
 ## Authority and remaining limits
 
@@ -222,6 +236,6 @@ The supervisor owns the execution engine and persistent risk state. A separate m
 
 This is **not an operating-system sandbox**. The absence of arbitrary-code tools is intentional. Do not add a generic command, code evaluator or user-controlled extension to this mode without an OS-enforced separation of model computation from credentials, hard-risk configuration and ledgers. TypeScript visibility, frozen objects and prompts are not that separation.
 
-Still unsupported: autonomous live adapters with complete account-risk evidence; cross-margin liquidation projection and risk-setting changes with exposure; atomic stop-to-OCO replacement; partial closure of fully protection-locked holdings (the atomic close currently closes the whole position); automatic installation of an OS boot service; and administrative migration/reset of installed hard-risk policy. Paper does not model funding payments, exchange-specific slippage or real venue outages/liquidations accurately. A stop threshold cannot guarantee a maximum realized loss.
+Still unsupported: autonomous live adapters with complete account-risk evidence; cross-margin liquidation projection and risk-setting changes with exposure; atomic stop-to-OCO replacement; partial closure of fully protection-locked holdings (the atomic close currently closes the whole position); installing the boot service for you (`service` prints it); and administrative migration/reset of installed hard-risk policy. Paper does not model funding payments, exchange-specific slippage or real venue outages/liquidations accurately. A stop threshold cannot guarantee a maximum realized loss.
 
 Deterministic tests exercise runtime control, model stand-ins, IPC startup failure, isolated Paper ledgers, risk admission and execution recovery. They do not evaluate strategy returns or substitute for long-duration observation, live adapter integration or deployment review.

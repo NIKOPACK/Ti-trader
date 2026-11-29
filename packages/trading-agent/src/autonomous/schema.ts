@@ -28,6 +28,10 @@ export interface AutonomousDecision {
 export interface AutonomousState {
 	version: 1;
 	control: "running" | "paused" | "stopped";
+	/** Why the model is paused. Only supervision pauses resume automatically; a missing reason is an operator pause. */
+	pausedBy?: "operator" | "supervision";
+	/** Model usage of the current UTC day, for the daily run and cost limits. */
+	usage?: { day: string; runs: number; tokens: number; cost: number };
 	heartbeat?: number;
 	pid?: number;
 	events: AutonomousEvent[];
@@ -102,6 +106,15 @@ export function validateAutonomousState(value: unknown): asserts value is Autono
 		(state.coalescedEvents !== undefined &&
 			(!Number.isSafeInteger(state.coalescedEvents) || state.coalescedEvents < 0)) ||
 		(state.droppedEvents !== undefined && (!Number.isSafeInteger(state.droppedEvents) || state.droppedEvents < 0)) ||
+		(state.pausedBy !== undefined &&
+			(!["operator", "supervision"].includes(state.pausedBy) || state.control !== "paused")) ||
+		(state.usage !== undefined &&
+			(!state.usage ||
+				typeof state.usage.day !== "string" ||
+				!/^\d{4}-\d{2}-\d{2}$/.test(state.usage.day) ||
+				!Number.isSafeInteger(state.usage.runs) ||
+				state.usage.runs < 0 ||
+				![state.usage.tokens, state.usage.cost].every((value) => Number.isFinite(value) && value >= 0))) ||
 		(state.heartbeat !== undefined && (!Number.isFinite(state.heartbeat) || state.heartbeat < 0)) ||
 		(state.pid !== undefined && (!Number.isSafeInteger(state.pid) || state.pid <= 0))
 	)

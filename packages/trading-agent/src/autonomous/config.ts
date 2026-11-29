@@ -18,7 +18,22 @@ export interface AutonomousConfig {
 	retryMaxMs: number;
 	protectionAttempts: number;
 	services: Array<"market-lab" | "web-search" | "zhihu-research" | "freqtrade" | "market-research" | "subagent">;
+	/**
+	 * After repeated risk-supervision failures pause model decisions, resume them once supervision has succeeded
+	 * continuously for this long. 0 keeps such pauses until an operator resumes. Default 120000.
+	 */
+	resumeAfterHealthyMs?: number;
+	/** Model runs (each decision attempt, including retries) allowed per UTC day. Default 200. */
+	maxModelRunsPerDay?: number;
+	/** Model spend per UTC day, in the currency of the model catalog's prices (USD). No default cap. */
+	maxDailyModelCost?: number;
 }
+
+/** Defaults for the optional limits; the setup writes them explicitly. */
+export const AUTONOMOUS_LIMIT_DEFAULTS = {
+	resumeAfterHealthyMs: 120_000,
+	maxModelRunsPerDay: 200,
+} as const;
 
 export function validateAutonomousConfig(value: unknown): asserts value is AutonomousConfig {
 	if (!value || typeof value !== "object" || Array.isArray(value))
@@ -51,6 +66,25 @@ export function validateAutonomousConfig(value: unknown): asserts value is Auton
 		throw new Error("Autonomous startup timeout exceeds the Node timer range");
 	if (Number(config.retryMaxMs) < Number(config.retryBaseMs))
 		throw new Error("retryMaxMs must be at least retryBaseMs");
+	if (
+		config.resumeAfterHealthyMs !== undefined &&
+		(!Number.isSafeInteger(config.resumeAfterHealthyMs) ||
+			Number(config.resumeAfterHealthyMs) < 0 ||
+			Number(config.resumeAfterHealthyMs) > 2_147_483_647)
+	)
+		throw new Error("autonomous.resumeAfterHealthyMs must be a non-negative integer within the Node timer range");
+	if (
+		config.maxModelRunsPerDay !== undefined &&
+		(!Number.isSafeInteger(config.maxModelRunsPerDay) || Number(config.maxModelRunsPerDay) <= 0)
+	)
+		throw new Error("autonomous.maxModelRunsPerDay must be a positive integer");
+	if (
+		config.maxDailyModelCost !== undefined &&
+		(typeof config.maxDailyModelCost !== "number" ||
+			!Number.isFinite(config.maxDailyModelCost) ||
+			config.maxDailyModelCost <= 0)
+	)
+		throw new Error("autonomous.maxDailyModelCost must be a positive number");
 	if (
 		!Array.isArray(config.services) ||
 		config.services.some(

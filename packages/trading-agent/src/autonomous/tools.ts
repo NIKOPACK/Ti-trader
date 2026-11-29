@@ -129,7 +129,7 @@ export const AUTONOMOUS_TOOLS: AutonomousToolSpec[] = [
 	{
 		name: "schedule_wake",
 		description:
-			"Create or replace your own durable wake. Use trigger when:{kind:'time',at:ISO} or conditions on price:SYMBOL or position_pnl_pct:SYMBOL. No required trading frequency. id is your logical wake ID; return value is the cancellation ID.",
+			"Create or replace your own durable wake. Use trigger when:{kind:'time',at:ISO} or conditions on price:SYMBOL, position_pnl_pct:SYMBOL or, with the market-lab service, signal:<strategy>:<symbol>:<timeframe> (a built-in preset or saved strategy on closed candles: 1 long, -1 short, 0 neither). No required trading frequency. id is your logical wake ID; return value is the cancellation ID.",
 		parameters: triggerSchema,
 		mutating: true,
 	},
@@ -160,13 +160,23 @@ export class AutonomousTools {
 	private readonly engine: TradingEngine;
 	private readonly state: AutonomousStore;
 	private readonly config: AutonomousConfig;
-	constructor(engine: TradingEngine, state: AutonomousStore, config: AutonomousConfig) {
+	private readonly validateSignalFact: ((key: string) => void) | undefined;
+	constructor(
+		engine: TradingEngine,
+		state: AutonomousStore,
+		config: AutonomousConfig,
+		options: { validateSignalFact?: (key: string) => void } = {},
+	) {
 		this.engine = engine;
 		this.state = state;
 		this.config = config;
+		this.validateSignalFact = options.validateSignalFact;
 	}
 	recordServiceFailure(source: string, reason: string): void {
 		this.state.recordFailure(source, reason);
+	}
+	recordModelUsage(usage: { tokens: number; cost: number }): void {
+		this.state.recordModelUsage(usage);
 	}
 	researchScope() {
 		return this.engine.getExecutionScope();
@@ -458,7 +468,7 @@ export class AutonomousTools {
 		}
 		if (name === "schedule_wake") {
 			validateTriggerDefinition(args);
-			return this.state.schedule(args);
+			return this.state.schedule(args, this.validateSignalFact);
 		}
 		if (name === "cancel_wake") {
 			this.state.cancelWake(decode(wakeIdSchema, args).id);

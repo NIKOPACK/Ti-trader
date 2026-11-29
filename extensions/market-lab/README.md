@@ -64,7 +64,7 @@ ti --extension ./extensions/market-lab/index.ts
 /monitor trigger add {"id":"btc-trend-long","name":"BTC 顺势做多","when":{"kind":"compare","fact":{"key":"signal:trend-pullback:BTC/USDT:1h"},"operator":"eq","value":1},"then":{"kind":"wake_agent","message":"trend-pullback 在 BTC/USDT 1h 转为做多，复核后再决定"}}
 ```
 
-默认 `on_edge`：信号变为 `1` 时触发一次，离开 `1` 后重新武装。已收盘 K 线的信号在下一根收盘前不会变化，所以收盘一分钟后得到的值会缓存到下一根收盘，不在每次轮询时重新读取 K 线；缓存按账户作用域隔离，策略定义改变后立即失效。删除策略后，引用它的触发器值变为未知并提示一次。触发器只观察与唤醒，不是下单授权；live 会话只通知。
+默认 `on_edge`：信号变为 `1` 时触发一次，离开 `1` 后重新武装。已收盘 K 线的信号在下一根收盘前不会变化，所以收盘一分钟后得到的值会缓存到下一根收盘，不在每次轮询时重新读取 K 线；缓存按账户作用域隔离，策略定义改变后立即失效。删除策略后，引用它的触发器值变为未知并提示一次。触发器只观察与唤醒，不是下单授权；live 会话只通知。启用 `market-lab` 服务的 Paper 自主运行器也可以用 `schedule_wake` 监听同样的 `signal:` 事实，由守护进程在自己的只读行情上求值。
 
 ## 命令
 

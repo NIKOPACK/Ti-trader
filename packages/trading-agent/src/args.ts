@@ -34,12 +34,14 @@ export function parseTradingArgs(argv: string[]): TradingArgs {
 				if (
 					command !== "start" &&
 					command !== "run" &&
+					command !== "supervise" &&
+					command !== "service" &&
 					command !== "status" &&
 					command !== "pause" &&
 					command !== "resume" &&
 					command !== "stop"
 				)
-					throw new Error("--autonomous requires start|run|status|pause|resume|stop");
+					throw new Error("--autonomous requires start|run|service|status|pause|resume|stop");
 				result.autonomous = command;
 				break;
 			}
@@ -119,7 +121,7 @@ export function printHelp(): void {
 Usage: ti [options] [message...]
 
 Options:
-  --autonomous <action>   Explicit headless mode: start|run|status|pause|resume|stop
+  --autonomous <action>   Explicit headless mode: start|run|service|status|pause|resume|stop
   --mode <paper|live>     Trading mode (default: from ~/.ti-trader/agent/trading.json, initially paper)
   --exchange <id>         ccxt exchange id, e.g. binance, okx (default: from config)
   -p, --print             Non-interactive: run once with the given message and exit

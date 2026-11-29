@@ -4,11 +4,13 @@ import { type Condition, MAX_CHANGE_WINDOW_SEC, type TriggerDefinition } from ".
 const compareOperators = ["eq", "neq", "gt", "gte", "lt", "lte"];
 
 // TypeBox 1.x has no recursive builder, so the recursive condition schema is
-// expressed as a JSON Schema definition referenced through `$ref`. `Check()`
-// resolves the reference both when `conditionSchema` is the root document and
-// when it is embedded as `triggerSchema.when`. The schema enforces structure
-// only; `validateCondition` additionally enforces the nesting-depth and
-// atomic-condition budgets, and value semantics such as date parseability.
+// expressed as a JSON Schema definition referenced through `$ref`. A `$ref`
+// resolves against its document root, so each root schema carries the `$defs`:
+// `conditionSchema` for itself and `triggerSchema` for its `when` property.
+// Standard validators (tool-argument validation, model providers) reject a
+// nested `$defs` that a root-relative `$ref` cannot reach. The schema enforces
+// structure only; `validateCondition` additionally enforces the nesting-depth
+// and atomic-condition budgets, and value semantics such as date parseability.
 const factSchema = { type: "object", properties: { key: { type: "string", minLength: 1 } }, required: ["key"] };
 const compareOperatorSchema = { enum: compareOperators };
 
@@ -182,22 +184,27 @@ export function validateTriggerDefinition(value: unknown): asserts value is Trig
 	}
 }
 
-export const triggerSchema = Type.Object({
-	id: Type.String({ minLength: 1 }),
-	name: Type.String({ minLength: 1 }),
-	when: conditionSchema,
-	// biome-ignore lint/suspicious/noThenProperty: `then` is the public trigger action field.
-	then: Type.Object({
-		kind: Type.Union([Type.Literal("notify"), Type.Literal("wake_agent")]),
-		message: Type.String({ minLength: 1 }),
-	}),
-	policy: Type.Optional(
-		Type.Object({
-			mode: Type.Optional(Type.Union([Type.Literal("once"), Type.Literal("on_edge"), Type.Literal("while_true")])),
-			cooldownSec: Type.Optional(Type.Number({ minimum: 0 })),
-			// Date parseability is enforced by validateTriggerDefinition; any
-			// Date.parse-able string is accepted there, not only RFC 3339.
-			expiresAt: Type.Optional(Type.String()),
+export const triggerSchema = Type.Object(
+	{
+		id: Type.String({ minLength: 1 }),
+		name: Type.String({ minLength: 1 }),
+		when: Type.Unsafe<Condition>({ $ref: "#/$defs/condition" }),
+		// biome-ignore lint/suspicious/noThenProperty: `then` is the public trigger action field.
+		then: Type.Object({
+			kind: Type.Union([Type.Literal("notify"), Type.Literal("wake_agent")]),
+			message: Type.String({ minLength: 1 }),
 		}),
-	),
-});
+		policy: Type.Optional(
+			Type.Object({
+				mode: Type.Optional(
+					Type.Union([Type.Literal("once"), Type.Literal("on_edge"), Type.Literal("while_true")]),
+				),
+				cooldownSec: Type.Optional(Type.Number({ minimum: 0 })),
+				// Date parseability is enforced by validateTriggerDefinition; any
+				// Date.parse-able string is accepted there, not only RFC 3339.
+				expiresAt: Type.Optional(Type.String()),
+			}),
+		),
+	},
+	{ $defs: { condition: conditionDefinition } },
+);
