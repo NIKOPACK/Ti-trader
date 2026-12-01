@@ -34,7 +34,12 @@ export function liveOrdersRequireConfirmation(mode: TradingMode, orderApproval: 
 	return mode === "live" && orderApproval === "confirm";
 }
 
-type StoredTradingConfig = Partial<TradingConfig> & { confirmLiveOrders?: unknown };
+/**
+ * `unattendedLiveConfirmed` is written only when the operator confirmed live
+ * unattended approval, so hand-editing `mode` to live cannot inherit Paper's
+ * unattended default.
+ */
+type StoredTradingConfig = Partial<TradingConfig> & { confirmLiveOrders?: unknown; unattendedLiveConfirmed?: unknown };
 
 export function defaultOrderApproval(mode: TradingMode): OrderApprovalMode {
 	return mode === "live" ? "confirm" : "unattended";
@@ -178,13 +183,16 @@ function alignAllowedSymbolsToSpot(quoteCurrency: string, symbols: string[]): st
 export function loadTradingConfig(modeOverride?: TradingMode): TradingConfig {
 	const stored = readJsonFile<StoredTradingConfig>(TRADING_CONFIG_PATH) ?? {};
 	const rest: Partial<TradingConfig> = { ...stored };
-	delete (rest as { confirmLiveOrders?: unknown }).confirmLiveOrders;
+	delete (rest as StoredTradingConfig).confirmLiveOrders;
+	delete (rest as StoredTradingConfig).unattendedLiveConfirmed;
 	const storedMode = stored.mode === "paper" || stored.mode === "live" ? stored.mode : DEFAULT_CONFIG.mode;
 	const mode = modeOverride ?? storedMode;
-	const orderApproval =
+	let orderApproval =
 		modeOverride !== undefined && modeOverride !== storedMode
 			? defaultOrderApproval(modeOverride)
 			: resolveOrderApproval(stored, mode);
+	if (mode === "live" && orderApproval === "unattended" && stored.unattendedLiveConfirmed !== true)
+		orderApproval = "confirm";
 	const config: TradingConfig = {
 		...DEFAULT_CONFIG,
 		...rest,
@@ -262,7 +270,11 @@ export function saveTradingConfig(config: TradingConfig): void {
 	withFileLockSync(
 		`${TRADING_CONFIG_PATH}.lock`,
 		() => {
-			writeJsonFile(TRADING_CONFIG_PATH, config);
+			const stored: StoredTradingConfig =
+				config.mode === "live" && config.orderApproval === "unattended"
+					? { ...config, unattendedLiveConfirmed: true }
+					: config;
+			writeJsonFile(TRADING_CONFIG_PATH, stored);
 			syncTradingStateFile(TRADING_CONFIG_PATH);
 		},
 		{

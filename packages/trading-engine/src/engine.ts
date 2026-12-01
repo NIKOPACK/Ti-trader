@@ -780,6 +780,9 @@ export class TradingEngine {
 						throw new PreparedPlanError("Account notional increased after reservation; prepare a fresh intent");
 					}
 					if (!confirmationSnapshotChanged(confirmation, current.preflight)) break;
+					// A requote must stay inside the caps; grow the claim before asking again.
+					if (countTowardsDailyLimit && current.preflight.evidence.notional > execution.notional)
+						execution = journal.increaseNotional(execution.id, current.preflight.evidence.notional);
 					confirmation = toPreparedPlanConfirmation(current.preflight, summarize, true);
 				} catch (error) {
 					return releaseAndThrow(error, `${label} pre-submission check and risk release failed`);
@@ -858,6 +861,12 @@ export class TradingEngine {
 			const observation = executionEvidence(execution, result, "submission");
 			journal.settle(execution.id, observation.outcome, observation.notional, "acknowledged", observation.evidence);
 		} catch {
+			// The order may be live; hand the record to recovery instead of leaving it started.
+			try {
+				journal.unknown(execution.id, "submission-unknown");
+			} catch {
+				// Keep the started record; it still blocks new exposure until /recovery.
+			}
 			throw new ExecutionRecoveryError(execution.id, "response validation or settlement persistence failed");
 		}
 		return { ...result, executionId: execution.id };

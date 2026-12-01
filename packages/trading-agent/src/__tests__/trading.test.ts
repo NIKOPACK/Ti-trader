@@ -168,9 +168,28 @@ describe("trading configuration", () => {
 		expect(loadTradingConfig("live").mode).toBe("live");
 		expect(loadTradingConfig("live").orderApproval).toBe("confirm");
 	});
-	it("keeps live unattended when the stored mode is already live", () => {
-		configFiles.set(TRADING_CONFIG_PATH, { mode: "live", orderApproval: "unattended" });
+	it("keeps live unattended only when it was confirmed while live", () => {
+		configFiles.set(TRADING_CONFIG_PATH, {
+			mode: "live",
+			orderApproval: "unattended",
+			unattendedLiveConfirmed: true,
+		});
 		expect(loadTradingConfig("live").orderApproval).toBe("unattended");
+	});
+
+	it("persists the live unattended confirmation across a save and load", () => {
+		saveTradingConfig({ ...DEFAULT_CONFIG, mode: "live", orderApproval: "unattended" });
+		expect(configFiles.get(TRADING_CONFIG_PATH)).toMatchObject({ unattendedLiveConfirmed: true });
+		expect(loadTradingConfig()).not.toHaveProperty("unattendedLiveConfirmed");
+		expect(loadTradingConfig().orderApproval).toBe("unattended");
+		saveTradingConfig({ ...DEFAULT_CONFIG, mode: "paper", orderApproval: "unattended" });
+		expect(configFiles.get(TRADING_CONFIG_PATH)).not.toHaveProperty("unattendedLiveConfirmed");
+	});
+
+	it("requires confirmation when a Paper config is hand-edited to live", () => {
+		configFiles.set(TRADING_CONFIG_PATH, { mode: "live", orderApproval: "unattended" });
+		expect(loadTradingConfig().orderApproval).toBe("confirm");
+		expect(loadTradingConfig("live").orderApproval).toBe("confirm");
 	});
 	it.each([null, 0, "false"])("rejects non-boolean legacy confirmLiveOrders (%s)", (confirmLiveOrders) => {
 		configFiles.set(TRADING_CONFIG_PATH, { confirmLiveOrders });

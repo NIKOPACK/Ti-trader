@@ -44,6 +44,14 @@ import {
 } from "./types.ts";
 import { type LiveVenueProfile, resolveLiveVenue } from "./venues/index.ts";
 
+/** A failure raised before any order request was sent: the exchange cannot have accepted it. */
+function preSubmissionRejection(error: unknown): Error {
+	if (error instanceof SubmissionRejectedError) return error;
+	const rejection = new SubmissionRejectedError(error instanceof Error ? error.message : String(error));
+	rejection.cause = error;
+	return rejection;
+}
+
 /** Live trading client backed by a ccxt exchange instance with API credentials. */
 export class CcxtExchangeClient implements ExchangeClient {
 	readonly mode = "live" as const;
@@ -748,6 +756,15 @@ export class CcxtExchangeClient implements ExchangeClient {
 	}
 
 	async placeOrder(input: PlaceOrderInput): Promise<PlaceOrderResult> {
+		const wire = { started: false };
+		try {
+			return await this.submitOrder(input, wire);
+		} catch (error) {
+			throw wire.started ? error : preSubmissionRejection(error);
+		}
+	}
+
+	private async submitOrder(input: PlaceOrderInput, wire: { started: boolean }): Promise<PlaceOrderResult> {
 		const { isLimitExecution: isLimitExec, isTrigger } = validateOrderInput(input);
 		const clientOrderId = input.clientOrderId ?? generateClientOrderId();
 		this.venue.validateClientOrderId?.(clientOrderId, "clientOrderId");
@@ -891,7 +908,13 @@ export class CcxtExchangeClient implements ExchangeClient {
 					throw new Error(`Order cost exceeds maximum ${maxCost} for ${input.symbol}`);
 			}
 		}
-		await this.ensureFuturesTradingSettings(input.symbol);
+		// Leverage and margin mode only shape new exposure. Re-applying them before a
+		// reducing order can fail (or silently re-lever) while a position is open.
+		if (effectiveReduceOnly === true || (this.positionMode === "hedge" && hedgeReductionDirection)) {
+			if (market.contract) await this.ensurePositionMode();
+		} else {
+			await this.ensureFuturesTradingSettings(input.symbol);
+		}
 		// Binance Spot exposes trailing stops through its native `trailingDelta`
 		// parameter (integer BIPS), not the futures TRAILING_STOP_MARKET type.
 		// Use the native endpoint because ccxt does not reliably map the unified
@@ -904,6 +927,7 @@ export class CcxtExchangeClient implements ExchangeClient {
 				input.side,
 				input.trailingPercent as number,
 			);
+			wire.started = true;
 			try {
 				const order = await this.venue.placeNativeSpotTrailing(this.exchange, {
 					symbol: input.symbol,
@@ -963,6 +987,7 @@ export class CcxtExchangeClient implements ExchangeClient {
 				: {}),
 			...(input.closePosition && isTrigger ? { closePosition: true } : {}),
 		};
+		wire.started = true;
 		try {
 			const order = await this.exchange.createOrder(
 				input.symbol,
@@ -1003,6 +1028,15 @@ export class CcxtExchangeClient implements ExchangeClient {
 	}
 
 	async placeOcoOrder(input: PlaceOcoOrderInput): Promise<PlaceOcoOrderResult> {
+		const wire = { started: false };
+		try {
+			return await this.submitOco(input, wire);
+		} catch (error) {
+			throw wire.started ? error : preSubmissionRejection(error);
+		}
+	}
+
+	private async submitOco(input: PlaceOcoOrderInput, wire: { started: boolean }): Promise<PlaceOcoOrderResult> {
 		if (input.side !== "buy" && input.side !== "sell") throw new Error("Order side must be buy or sell");
 		if (!Number.isFinite(input.amount) || input.amount <= 0) throw new Error("amount must be positive");
 		if (!Number.isFinite(input.stopLossPrice) || input.stopLossPrice <= 0)
@@ -1052,6 +1086,7 @@ export class CcxtExchangeClient implements ExchangeClient {
 		const unsupportedOco = this.venue.unsupportedOcoSideReason(input.side);
 		if (unsupportedOco) throw new Error(`${unsupportedOco} [errorCategory=UNSUPPORTED_ORDER_TYPE]`);
 		let accepted = false;
+		wire.started = true;
 		try {
 			if (this.venue.placeNativeSpotOco) {
 				const result = await this.venue.placeNativeSpotOco(this.exchange, {

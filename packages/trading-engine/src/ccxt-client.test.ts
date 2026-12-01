@@ -2,6 +2,7 @@ import ccxt from "ccxt";
 import { describe, expect, it } from "vitest";
 import { CcxtExchangeClient } from "./ccxt-client.ts";
 import type { MarketType } from "./client-types.ts";
+import { SubmissionRejectedError } from "./types.ts";
 
 interface RawOrder {
 	id: string;
@@ -1759,6 +1760,18 @@ describe("Binance futures adapter", () => {
 		expect(stub.createOrderCalls).toHaveLength(0);
 	});
 
+	it("classifies validation failures before any order request as definite rejections", async () => {
+		const stub = new StubExchange();
+		configureFuturesMarket(stub, { contractSize: 10, minContracts: 3 });
+		const client = newClient("binance", stub, "usdm-futures");
+
+		const error = await client.placeOrder({ symbol, side: "buy", type: "market", amount: 20 }).catch((e) => e);
+
+		expect(error).toBeInstanceOf(SubmissionRejectedError);
+		expect(error.message).toMatch(/Contract amount 2 is below minimum 3/);
+		expect(stub.createOrderCalls).toHaveLength(0);
+	});
+
 	it("rejects a base amount that exchange precision cannot represent as contracts", async () => {
 		const stub = new StubExchange();
 		stub.futuresAmountDigits = 0;
@@ -2176,6 +2189,18 @@ describe("Binance futures adapter", () => {
 
 		await client.placeOrder({ symbol, side: "buy", type: "market", amount: 1, positionSide: "LONG" });
 		expect(stub.events.slice(5)).toEqual(["createOrder"]);
+	});
+
+	it.each([
+		["one-way reduceOnly", "one-way", { side: "sell", reduceOnly: true, positionSide: "BOTH" }],
+		["hedge long reduction", "hedge", { side: "sell", positionSide: "LONG" }],
+	] as const)("does not re-apply leverage or margin mode before a %s order", async (_name, positionMode, order) => {
+		const stub = new StubExchange();
+		const client = newClient("binance", stub, "usdm-futures", { leverage: 7, marginType: "cross", positionMode });
+
+		await client.placeOrder({ symbol, type: "market", amount: 1, ...order });
+
+		expect(stub.events).toEqual(["loadMarkets", `setPositionMode:${positionMode === "hedge"}`, "createOrder"]);
 	});
 
 	it.each([

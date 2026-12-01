@@ -644,6 +644,35 @@ export class RiskLedger {
 		return this.createReservation(id, mode, symbol, notional, count);
 	}
 
+	/** Grow an unsettled execution-linked claim, enforcing the same caps as reserve(). */
+	increaseReservation(id: string, notional: number, executionId: string): void {
+		const { mode, risk, quoteCurrency } = this.config;
+		this.transact((state) => {
+			this.refreshDraft(state, mode);
+			const usage = state[mode];
+			const claim = usage.reservations?.[id];
+			if (claim === undefined || claim.executionId !== executionId)
+				throw stateError("reservation does not exist or has already been settled", id);
+			const inputError = this.validateOrder(claim.symbol, notional, true);
+			if (inputError) throw new Error(`Risk limit: ${inputError}`);
+			if (notional <= claim.notional) return;
+			const increase = notional - claim.notional;
+			const reserved = usage.reservedDailyNotional ?? 0;
+			const total = addition(
+				addition(usage.usedDailyNotional, reserved, "risk daily usage"),
+				increase,
+				"risk daily usage",
+			);
+			if (total > risk.maxDailyNotional) {
+				throw new Error(
+					`Risk limit: ${dailyNotionalExceededMessage(usage, mode, quoteCurrency, risk.maxDailyNotional)}`,
+				);
+			}
+			usage.reservedDailyNotional = addition(reserved, increase, "reserved daily notional", id);
+			claim.notional = notional;
+		});
+	}
+
 	/** Settle or release an existing durable claim by id, without trusting caller-supplied notional. */
 	reconcileReservation(
 		id: string,

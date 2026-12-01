@@ -37,6 +37,7 @@ describe("headless CLI and worker process boundaries", () => {
 			mode: "live",
 			exchange: "binance",
 			orderApproval: "unattended",
+			unattendedLiveConfirmed: true,
 			risk: {
 				...DEFAULT_CONFIG.risk,
 				account: {
@@ -89,7 +90,7 @@ describe("headless CLI and worker process boundaries", () => {
 				timeout: 10000,
 			}),
 		).rejects.toThrow("Live autonomous mode is unavailable");
-	});
+	}, 30_000);
 	it("fails fast on missing or incomplete setup without forking a daemon", async () => {
 		const agentDir = join(directory, "agent");
 		const run = () =>

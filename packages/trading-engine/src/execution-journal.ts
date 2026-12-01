@@ -987,6 +987,19 @@ export class ExecutionJournal {
 			return entry;
 		});
 	}
+	/** Grow a prepared execution's counted claim after a confirmed requote raised its notional. */
+	increaseNotional(id: string, notional: number): ExecutionRecord {
+		return this.transact((state, risk) => {
+			const entry = this.find(state, id);
+			if (entry.status !== "prepared") throw new ExecutionRecoveryError(id, "stale preparation");
+			if (notional <= entry.notional) return entry;
+			if (entry.reservationId) risk.increaseReservation(entry.reservationId, notional, entry.id);
+			entry.notional = notional;
+			entry.revision++;
+			entry.updatedAt = this.clock.now().toISOString();
+			return entry;
+		});
+	}
 	unknown(id: string, issue: ExecutionIssue, revision?: number): void {
 		this.transact((state) => {
 			const entry = this.find(state, id);

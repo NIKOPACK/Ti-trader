@@ -815,6 +815,59 @@ describe("TradingEngine identity and reservations", () => {
 		},
 	);
 
+	it.each([
+		{ cap: "maxOrderNotional", requotePrice: 130, usedDailyNotional: 0, error: /exceeds maxOrderNotional/ },
+		{ cap: "maxDailyNotional", requotePrice: 110, usedDailyNotional: 600, error: /exceed maxDailyNotional/ },
+	])("rejects a requote that would exceed $cap", async ({ requotePrice, usedDailyNotional, error }) => {
+		let price = 100;
+		const exchange = client({
+			getTicker: async () => ({ symbol: "BTC/USDT", timestamp: 1, last: price }),
+		});
+		const placeOrder = vi.spyOn(exchange, "placeOrder");
+		const store = stateStore();
+		store.state().paper.usedDailyNotional = usedDailyNotional;
+		const trading = new TradingEngine(config, exchange, store);
+		const plan = await trading.prepareOrder("buy", { symbol: "BTC/USDT", type: "market", amount: 4 });
+		const confirm = vi.fn(async () => {
+			price = requotePrice;
+			return true;
+		});
+
+		await expect(trading.placeOrder(plan, { confirm })).rejects.toThrow(error);
+		expect(confirm).toHaveBeenCalledTimes(1);
+		expect(placeOrder).not.toHaveBeenCalled();
+		expect(trading.risk.usage()).toMatchObject({ used: usedDailyNotional, reserved: 0 });
+	});
+
+	it("grows the reservation to a confirmed requote within the caps", async () => {
+		let price = 100;
+		const exchange = client({
+			getTicker: async () => ({ symbol: "BTC/USDT", timestamp: 1, last: price }),
+		});
+		const trading = new TradingEngine(config, exchange, stateStore());
+		const plan = await trading.prepareOrder("buy", { symbol: "BTC/USDT", type: "market", amount: 4 });
+		const reserved: number[] = [];
+		const confirm = async () => {
+			reserved.push(trading.risk.usage().reserved);
+			price = 110;
+			return true;
+		};
+
+		await trading.placeOrder(plan, { confirm });
+		expect(reserved).toEqual([400, 440]);
+	});
+
+	it("hands an unvalidated exchange response to recovery", async () => {
+		const exchange = client({
+			placeOrder: async () => ({ order: { id: "1", symbol: "BTC/USDT" } as Order }),
+		});
+		const trading = new TradingEngine(config, exchange, stateStore());
+		const plan = await trading.prepareOrder("buy", { symbol: "BTC/USDT", type: "market", amount: 1 });
+
+		await expect(trading.placeOrder(plan)).rejects.toThrow(/response validation or settlement persistence failed/);
+		expect(trading.listExecutions()).toMatchObject([{ status: "unknown", issue: "submission-unknown" }]);
+	});
+
 	it("rejects an unattended submission when price drifts beyond materiality", async () => {
 		let price = 100;
 		const exchange = client({

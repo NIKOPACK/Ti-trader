@@ -278,7 +278,7 @@ packages/trading-engine/src/
 | 默认安全 | 首次运行即 paper 模式；live 必须显式开启 |
 | 凭证隔离 | 交易所 key 独立存放于 `~/.ti-trader/agent/keys.json`（0600），与模型凭证分离。手建文件若过宽，读取前收紧为 600 |
 | 切换确认 | `/mode live` 需交互确认，且预先校验该交易所 key 存在。切到 live 后写入 `trading.json`，下次启动按已保存模式进入，不再弹启动确认 |
-| 逐单确认 | Paper 默认 `orderApproval: "unattended"`，live 默认 `"confirm"`。live+confirm 每笔订单弹确认框。live+unattended 必须经 Settings 或 `/approval unattended` 交互确认后才能开启。切换模式会套用该模式的默认审批，除非同一次 patch 显式带了 `orderApproval` |
+| 逐单确认 | Paper 默认 `orderApproval: "unattended"`，live 默认 `"confirm"`。live+confirm 每笔订单弹确认框。live+unattended 必须经 Settings 或 `/approval unattended` 交互确认后才能开启；确认后 `trading.json` 写入 `unattendedLiveConfirmed: true`，缺少该标记时 live 一律按 `confirm` 加载（手动把 `mode` 改成 live 不会继承 Paper 的 unattended）。切换模式会套用该模式的默认审批，除非同一次 patch 显式带了 `orderApproval` |
 | 无头保护 | `--print`/RPC 等无 UI 场景下，若审批仍是 `confirm`，live 下单一律拒绝——防止无人值守时误触实盘 |
 | Trigger | 实验性 `/monitor trigger` 不是下单授权。live 与 `--print` 从不因 trigger 自动唤醒 agent |
 | 自主运行 | 须显式配置；自主 live 启动 fail-closed。`unattended` 本身不会启动 daemon |

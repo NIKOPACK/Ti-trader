@@ -439,7 +439,7 @@ describe("durable execution protocol", () => {
 					policy,
 				),
 			).rejects.toThrow();
-			expect(engine.listExecutions()[0]).toMatchObject({ status: "submission-started" });
+			expect(engine.listExecutions()[0]).toMatchObject({ status: "unknown", issue: "submission-unknown" });
 			const restarted = f.engine(mode === "live" ? "live-account" : "fixture-account", { ...f.exchange, mode });
 			expect((await restarted.recoverExecutions(recovery)).issues).toEqual([]);
 			expect(engine.listExecutions().filter(isUnresolvedExecution)).toEqual([]);
