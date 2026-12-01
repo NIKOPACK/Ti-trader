@@ -346,6 +346,23 @@ describe("persistent research orchestration", () => {
 		expect(requests[2].manifest.allowHistoricalFindings).toBe(true);
 		expect(requests[0].manifest.allowHistoricalFindings).toBe(false);
 	});
+	it("keeps the account hash out of the child prompt", async () => {
+		(globalThis as Record<PropertyKey, unknown>)[RESEARCH_RUNTIME_KEY] = {
+			scope: () => JSON.stringify({ accountId: "account-hash-fixture", exchange: "binance", mode: "paper" }),
+			tools: () => [{ name: "get_market_info", description: "Read", parameters: {} }],
+			execute: async () => ({ content: [] }),
+		};
+		const requests: IsolatedChildRequest[] = [];
+		await runSubagent({ tasks: [{ agent: "scanner", task: "scan" }] }, fixture.ctx, {
+			...fixture.options,
+			runChild: async (request) => {
+				requests.push(request);
+				return childResult("scan result");
+			},
+		});
+		expect(requests[0].prompt).toContain('Research scope: {"exchange":"binance","mode":"paper"}');
+		expect(requests[0].prompt).not.toContain("account-hash-fixture");
+	});
 	it("rejects a continuation that cites only inherited evidence", async () => {
 		const item = {
 			id: "stored-evidence",

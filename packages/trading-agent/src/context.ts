@@ -15,7 +15,7 @@ import {
 	type TradingEngineConfig,
 	validateLiveVenueCredentials,
 } from "@nikopack/ti-trading-engine";
-import { PAPER_DIR } from "./config.ts";
+import { KEYS_PATH, PAPER_DIR } from "./config.ts";
 import type { MonitoringScope } from "./monitoring-state.ts";
 import { PlanStore } from "./plans/store.ts";
 import {
@@ -578,7 +578,7 @@ export class TradingRuntime {
 		if (!keys) {
 			throw new Error(
 				`Live mode requires API keys for "${exchange}".\n` +
-					`Add them with /exchange-login or edit ~/.ti-trader/agent/keys.json, e.g.:\n` +
+					`Add them with /exchange-login or edit ${KEYS_PATH}, e.g.:\n` +
 					`{ "${exchange}": { "apiKey": "...", "secret": "..." } }`,
 			);
 		}

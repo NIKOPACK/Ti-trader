@@ -41,6 +41,14 @@ const failures = [];
 
 collectPackageJsonFiles(".");
 
+// Publishable workspace packages pin each other exactly; the pin must match the workspace version.
+const workspaceVersions = new Map(
+	readdirSync("packages", { withFileTypes: true })
+		.filter((entry) => entry.isDirectory())
+		.map((entry) => JSON.parse(readFileSync(join("packages", entry.name, "package.json"), "utf8")))
+		.map((packageJson) => [packageJson.name, packageJson.version]),
+);
+
 for (const file of packageJsonFiles.sort()) {
 	const packageJson = JSON.parse(readFileSync(file, "utf8"));
 
@@ -50,6 +58,11 @@ for (const file of packageJsonFiles.sort()) {
 
 		for (const [name, specifier] of Object.entries(dependencies)) {
 			if (isInternalWorkspaceDependency(name) || isNonRegistrySpecifier(specifier)) continue;
+			const workspaceVersion = workspaceVersions.get(name);
+			if (workspaceVersion !== undefined && specifier !== workspaceVersion) {
+				failures.push(`${file}: ${section}.${name} must match workspace version ${workspaceVersion}, found ${specifier}`);
+				continue;
+			}
 			if (exactVersionPattern.test(getVersionSpecifier(specifier))) continue;
 			failures.push(`${file}: ${section}.${name} must be pinned, found ${specifier}`);
 		}
@@ -57,7 +70,7 @@ for (const file of packageJsonFiles.sort()) {
 }
 
 if (failures.length > 0) {
-	console.error("Direct external dependencies must use exact versions:");
+	console.error("Direct dependencies must use exact versions:");
 	for (const failure of failures) console.error(`  ${failure}`);
 	process.exit(1);
 }

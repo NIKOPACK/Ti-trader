@@ -75,9 +75,8 @@ Unreleased 源码中，`subagent` 支持筛选、技术、事件、衍生品、�
 ## 从源码运行
 
 ```bash
-npm install --ignore-scripts
-cd packages/coding-agent && npm run build:unbundled && cd ../..
-npm run build:trading
+npm ci --ignore-scripts
+npm run setup
 node packages/trading-agent/dist/cli.js
 node packages/trading-agent/dist/cli.js -p "分析 BTC 1h 走势并说明是否适合开多"
 node packages/trading-agent/dist/cli.js --mode live --exchange binance

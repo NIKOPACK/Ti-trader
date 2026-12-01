@@ -181,8 +181,8 @@ export function resolveExchangeAmount(
 
 const USER_CANCELLED_ORDER = "Order cancelled by user";
 
-export const UNATTENDED_LIVE_CONFIG_HINT =
-	"Set orderApproval to unattended in ~/.ti-trader/agent/trading.json to allow unattended live trading.";
+/** Tool errors reach the model; point to the operator, never to weakening approval. */
+export const LIVE_CONFIRMATION_HINT = "Run ti interactively so the operator can confirm it.";
 
 function needsLiveConfirmation(trading: TradingRuntime): boolean {
 	return liveOrdersRequireConfirmation(trading.mode, trading.config.orderApproval);
@@ -210,7 +210,7 @@ function liveOrderConfirm(
 	return async (_summary, confirmation) => {
 		if (!ctx.hasUI) {
 			throw new Error(
-				`Live orders require interactive confirmation but no UI is available. ${UNATTENDED_LIVE_CONFIG_HINT}`,
+				`Live orders require interactive confirmation but no UI is available. ${LIVE_CONFIRMATION_HINT}`,
 			);
 		}
 		const usage = engine.risk.usage();

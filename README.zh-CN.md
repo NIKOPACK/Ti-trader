@@ -110,12 +110,13 @@ ti --autonomous status      # 显式启用的 Paper 自主运行时（需独立�
 提交前读 [CONTRIBUTING.md](CONTRIBUTING.md)。削弱 paper-first、风控层或实盘确认的改动，需要很强的理由。
 
 ```bash
-npm install --ignore-scripts
-npm --prefix packages/coding-agent run build:unbundled
-npm run build:trading
+npm ci --ignore-scripts
+npm run setup   # 模型数据快照、上游与交易包构建、git hooks
 npm run check
-./test.sh
+./test.sh       # 上游 find 工具测试需要 PATH 中有 fd 和 ripgrep
 ```
+
+只改了交易包时，用 `npm run build:trading` 单独重建。
 
 ## 许可证
 

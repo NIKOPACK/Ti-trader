@@ -13,6 +13,8 @@
 		"clean": "npm run clean --workspaces",
 		"build": "cd packages/tui && npm run build && cd ../telemetry && npm run build && cd ../ai && npm run build && cd ../agent && npm run build && cd ../protocol && npm run build && cd ../client && npm run build && cd ../coding-agent && npm run build && cd ../triggers && npm run build && cd ../trading-risk && npm run build && cd ../trading-engine && npm run build && cd ../trading-agent && npm run build",
 		"build:trading": "cd packages/tui && npm run build && cd ../triggers && npm run build && cd ../trading-risk && npm run build && cd ../trading-engine && npm run build && cd ../trading-agent && npm run build",
+		"build:upstream": "npm --prefix packages/tui run build && npm --prefix packages/telemetry run build && npm --prefix packages/ai run build:offline && npm --prefix packages/agent run build && npm --prefix packages/protocol run build && npm --prefix packages/client run build && npm --prefix packages/coding-agent run build:unbundled",
+		"setup": "npm run hydrate:model-data:snapshot && npm run build:upstream && npm run build:trading && husky",
 		"build:offline": "cd packages/tui && npm run build && cd ../telemetry && npm run build && cd ../ai && npm run build:offline && cd ../agent && npm run build && cd ../protocol && npm run build && cd ../client && npm run build && cd ../coding-agent && npm run build",
 		"check": "biome check --error-on-warnings . && npm run check:pinned-deps && npm run check:ts-imports && npm run check:shrinkwrap && tsgo --noEmit && npm run check:browser-smoke",
 		"format:fix": "biome check --write --error-on-warnings .",

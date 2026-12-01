@@ -1,4 +1,4 @@
-import { mkdirSync } from "node:fs";
+import { chmodSync, mkdirSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import {
@@ -50,9 +50,13 @@ export const TRADING_STATE_PATH = STORAGE_PATHS.tradingStatePath;
 export const KEYS_PATH = STORAGE_PATHS.keysPath;
 export const PAPER_DIR = STORAGE_PATHS.paperDir;
 
+/**
+ * The agent dir holds keys, sessions and account state. Keep it owner-only,
+ * including a directory created by an older version with the default umask.
+ */
 export function ensureAgentDir(): void {
-	mkdirSync(AGENT_DIR, { recursive: true });
-	mkdirSync(PAPER_DIR, { recursive: true });
+	mkdirSync(PAPER_DIR, { recursive: true, mode: 0o700 });
+	chmodSync(AGENT_DIR, 0o700);
 }
 
 export function readJsonFile<T>(path: string): T | undefined {

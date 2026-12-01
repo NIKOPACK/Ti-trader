@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync } from "node:fs";
+import { mkdirSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
@@ -80,9 +80,7 @@ function getTradingSessionDir(cwd: string, agentDir: string): string {
 	const resolvedCwd = resolve(cwd);
 	const safePath = `--${resolvedCwd.replace(/^[/\\]/, "").replace(/[/\\:]/g, "-")}--`;
 	const sessionDir = join(agentDir, "sessions", safePath);
-	if (!existsSync(sessionDir)) {
-		mkdirSync(sessionDir, { recursive: true });
-	}
+	mkdirSync(sessionDir, { recursive: true, mode: 0o700 });
 	return sessionDir;
 }
 

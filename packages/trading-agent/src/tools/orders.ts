@@ -30,6 +30,7 @@ import {
 	getOrderListStatusSchema,
 	getOrderStatusSchema,
 	jsonResult,
+	LIVE_CONFIRMATION_HINT,
 	marketInfoMatchesFamily,
 	ocoSchema,
 	orderHistorySchema,
@@ -39,7 +40,6 @@ import {
 	round,
 	symbolFilterSchema,
 	type TradingProvider,
-	UNATTENDED_LIVE_CONFIG_HINT,
 } from "./shared.ts";
 
 function requireExactlyOne(left: string | undefined, right: string | undefined, names: string): void {
@@ -619,7 +619,7 @@ export function createCancelOrderTool(
 		async execute(_id, params, signal, _onUpdate, ctx) {
 			const trading = tradingProvider();
 			const cancelled = await confirmLiveRiskChange(ctx, trading, {
-				missingUiMessage: `Cancelling live orders requires interactive confirmation but no UI is available. ${UNATTENDED_LIVE_CONFIG_HINT}`,
+				missingUiMessage: `Cancelling live orders requires interactive confirmation but no UI is available. ${LIVE_CONFIRMATION_HINT}`,
 				title: `Confirm LIVE order cancellation on ${trading.tradingEngine.id}`,
 				summary: `Cancel order ${params.id} on ${params.symbol}. This may remove a protective stop-loss or OCO leg.`,
 				cancelledMessage: "Live order cancellation cancelled",
@@ -650,7 +650,7 @@ export function createCancelOrderListTool(
 		async execute(_id, params, signal, _onUpdate, ctx) {
 			const trading = tradingProvider();
 			const cancelled = await confirmLiveRiskChange(ctx, trading, {
-				missingUiMessage: `Cancelling live order lists requires interactive confirmation but no UI is available. ${UNATTENDED_LIVE_CONFIG_HINT}`,
+				missingUiMessage: `Cancelling live order lists requires interactive confirmation but no UI is available. ${LIVE_CONFIRMATION_HINT}`,
 				title: `Confirm LIVE order-list cancellation on ${trading.tradingEngine.id}`,
 				summary: `Cancel every open order in list ${params.orderListId} on ${params.symbol}. This may remove protective OCO legs.`,
 				cancelledMessage: "Live order-list cancellation cancelled",

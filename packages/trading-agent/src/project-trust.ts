@@ -65,7 +65,7 @@ export async function resolveProjectTrusted(options: {
 	}
 
 	const selected = await options.projectTrustContext.ui.select(
-		`Trust project folder?\n${options.cwd}\n\nThis allows ti to load ${projectConfigDirName} settings and resources.`,
+		`Trust project folder?\n${options.cwd}\n\nThis allows ti to load ${projectConfigDirName} settings and resources. Project extensions run inside ti with access to your exchange keys.`,
 		["Trust", "Do not trust"],
 	);
 	if (selected === "Trust") {

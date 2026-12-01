@@ -11,8 +11,8 @@ export {
 	executeOrder,
 	executionConstraints,
 	type FuturesMarginEstimate,
+	LIVE_CONFIRMATION_HINT,
 	resolveExchangeAmount,
-	UNATTENDED_LIVE_CONFIG_HINT,
 } from "./execution.ts";
 export {
 	distinctOrderNotionals,

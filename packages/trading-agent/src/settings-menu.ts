@@ -11,6 +11,7 @@ import {
 	wrapTextWithAnsi,
 } from "@earendil-works/pi-tui";
 import { resolveLiveVenue } from "@nikopack/ti-trading-engine";
+import { KEYS_PATH } from "./config.ts";
 import { AccountSwitchConfirmationRequired, getTrading } from "./context.ts";
 import { exchangeLabel, isSupportedExchangeId, SUPPORTED_EXCHANGES } from "./exchanges.ts";
 import { orderApprovalLabel, t, translate } from "./i18n.ts";
@@ -926,7 +927,7 @@ export async function loginExchange(exchange: string, ctx: ExtensionCommandConte
 				? { apiKey: apiKey.trim(), secret: secret.trim() }
 				: { apiKey: apiKey.trim(), secret: secret.trim(), password };
 	});
-	ctx.ui.notify(translate(language, "loginKeysSaved", { exchange }), "info");
+	ctx.ui.notify(translate(language, "loginKeysSaved", { exchange, path: KEYS_PATH }), "info");
 }
 
 export async function openTradingSettings(ctx: ExtensionCommandContext, onStatus: () => void): Promise<void> {

@@ -493,7 +493,7 @@ export const MENU_EN = {
 	loginPasswordRequiredTitle: "Password/passphrase for {exchange}",
 	loginPasswordRequiredPlaceholder: "paste passphrase",
 	loginPassphraseRequired: "A passphrase is required for {exchange}",
-	loginKeysSaved: "Keys for {exchange} saved to ~/.ti-trader/agent/keys.json (mode 600)",
+	loginKeysSaved: "Keys for {exchange} saved to {path} (mode 600)",
 	monitorUsage: "Usage: /monitor [on|off|status|trigger add|list|remove|clear]",
 	monitorStatus:
 		"Order monitor {status} (interval {interval}s, wakeAgent {wake}, watching {count} open orders; position guard {guard}, loss alert -{alert}%, cooldown {cooldown}s)",
@@ -1132,7 +1132,7 @@ export const MENU_ZH: { [K in MenuKey]: string } = {
 	loginPasswordRequiredTitle: "{exchange} 的 Password/passphrase",
 	loginPasswordRequiredPlaceholder: "粘贴 passphrase",
 	loginPassphraseRequired: "{exchange} 需要 passphrase",
-	loginKeysSaved: "{exchange} 的密钥已保存到 ~/.ti-trader/agent/keys.json（权限 600）",
+	loginKeysSaved: "{exchange} 的密钥已保存到 {path}（权限 600）",
 	monitorUsage: "用法：/monitor [on|off|status|trigger add|list|remove|clear]",
 	monitorStatus:
 		"成交监控 {status}（间隔 {interval}s，wakeAgent {wake}，跟踪 {count} 笔未成交委托；持仓保护 {guard}，回撤告警 -{alert}%，冷却 {cooldown}s）",

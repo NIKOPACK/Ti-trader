@@ -1,5 +1,4 @@
 import type { ExtensionAPI, ExtensionCommandContext, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import type { Balance } from "@nikopack/ti-trading-engine";
 import { AccountSwitchConfirmationRequired, getTrading } from "./context.ts";
 import { isSupportedExchangeId, SUPPORTED_EXCHANGES } from "./exchanges.ts";
 import { failureCode } from "./failure-code.ts";
@@ -17,7 +16,7 @@ import {
 	type TradingMode,
 } from "./state.ts";
 import { renderTradingTable, type TableData, type TableLine } from "./table.ts";
-import { errorMessage } from "./tools/format.ts";
+import { errorMessage, hasFiniteQuoteValue } from "./tools/format.ts";
 import { formatTradingVenue } from "./venue.ts";
 
 function fmt(n: number | undefined, decimals = 2): string {
@@ -32,10 +31,6 @@ function fmtAmount(n: number | undefined): string {
 
 function uiLang(): TradingLanguage {
 	return getTrading().config.language;
-}
-
-function hasFiniteQuoteValue(balance: Balance): balance is Balance & { quoteValue: number } {
-	return balance.quoteValue !== undefined && Number.isFinite(balance.quoteValue);
 }
 
 async function runWithAccountSwitchConfirmation(

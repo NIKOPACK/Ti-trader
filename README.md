@@ -110,12 +110,13 @@ Upstream Pi stays a private workspace dependency. Do not publish `@earendil-work
 See [CONTRIBUTING.md](CONTRIBUTING.md). Changes that weaken paper-first defaults, the risk layer, or live-order confirmation need a strong reason.
 
 ```bash
-npm install --ignore-scripts
-npm --prefix packages/coding-agent run build:unbundled
-npm run build:trading
+npm ci --ignore-scripts
+npm run setup   # model-data snapshot, upstream + trading builds, git hooks
 npm run check
-./test.sh
+./test.sh       # upstream find-tool tests need fd and ripgrep on PATH
 ```
+
+After editing trading packages, `npm run build:trading` rebuilds only those.
 
 ## License
 

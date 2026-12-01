@@ -72,7 +72,7 @@ export function createSetLeverageTool(
 			requireFuturesSymbol(trading, params.symbol, "Leverage");
 			const cancelled = await confirmLiveRiskChange(ctx, trading, {
 				missingUiMessage:
-					"Changing live leverage requires interactive confirmation but no UI is available. Set orderApproval to unattended only for an explicitly unattended workflow.",
+					"Changing live leverage requires interactive confirmation but no UI is available. Run ti interactively so the operator can confirm it.",
 				title: `Confirm LIVE leverage change on ${trading.tradingEngine.id}`,
 				summary: `${params.symbol}: set leverage to ${params.leverage}x. This changes margin and liquidation risk for future orders.`,
 				cancelledMessage: "Leverage change cancelled",
@@ -98,7 +98,7 @@ export function createSetMarginModeTool(
 			requireFuturesSymbol(trading, params.symbol, "Margin mode");
 			const cancelled = await confirmLiveRiskChange(ctx, trading, {
 				missingUiMessage:
-					"Changing live margin mode requires interactive confirmation but no UI is available. Set orderApproval to unattended only for an explicitly unattended workflow.",
+					"Changing live margin mode requires interactive confirmation but no UI is available. Run ti interactively so the operator can confirm it.",
 				title: `Confirm LIVE margin-mode change on ${trading.tradingEngine.id}`,
 				summary: `${params.symbol}: switch to ${params.marginType} margin. Review liquidation and cross-account exposure before continuing.`,
 				cancelledMessage: "Margin-mode change cancelled",
